@@ -1,5 +1,8 @@
 /* global ol, proj4 */
 import * as heritage from './monuments.js';
+import { mapShot, spaceShot } from './shots.js';
+import { createReport } from './report.js';
+import * as section from './profile.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -24,7 +27,8 @@ async function api(path, { body, ...options } = {}) {
 }
 
 let toastTimer;
-function toast(text) {
+function toast(text, host = document.body) {
+  host.append($('#toast'));            // okno zgłoszenia zasłania wszystko, co leży poza nim
   const t = $('#toast');
   t.textContent = text;
   t.hidden = false;
@@ -62,6 +66,7 @@ const wmts = (path, layer, format, options, firstId = 0) => new ol.layer.Tile({
   ...options,
   source: new ol.source.WMTS({
     url: GUGIK + path, layer, format, style: 'default', matrixSet: 'EPSG:2180', projection, tileGrid: tileGrid(firstId),
+    crossOrigin: 'anonymous',            // bez tego nie dałoby się zapisać zrzutu mapy
     attributions: 'Mapa i dane: GUGiK, geoportal.gov.pl',
   }),
 });
@@ -201,13 +206,15 @@ function setTool(next) {
   if (measuring) map.removeInteraction(measuring);
   measuring = null;
   dropParcel();
+  dropProfile();
   // pomiary zostają przy przejściu między długością a powierzchnią, obrys działki nie
-  if (!next || next === 'parcel' || tool === 'parcel') marks.clear();
+  if (!['length', 'area'].includes(next) || !['length', 'area'].includes(tool)) marks.clear();
   tool = next;
   $$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === tool));
   $('#card').hidden = !tool;
   map.getTargetElement().style.cursor = tool ? 'crosshair' : '';
   if (tool === 'parcel') card('<p class="muted" style="margin:0">Kliknij miejsce na mapie, aby sprawdzić numer działki.</p>');
+  else if (tool === 'profile') drawProfile();
   else if (tool) measure();
 }
 function hideTools() {
@@ -281,8 +288,10 @@ async function showParcel(xy) {
     border = g.getType() === 'MultiPolygon' ? g.getCoordinates().flat() : g.getCoordinates();
   } catch { /* bez obrysu numer nadal jest przydatny */ }
   card(`<h2 role="status">Działka ${esc(p.parcel)}</h2><p class="muted">Obręb ${esc(p.region)}, gmina ${esc(p.commune)}<br>${esc(p.county)}, ${esc(p.voivodeship)}${size}</p>
-    <p class="muted">Identyfikator</p><code>${esc(p.id)}</code><div id="near"></div>`);
-  showNearby(border, xy, run);
+    <p class="muted">Identyfikator</p><code>${esc(p.id)}</code><button class="btn" id="tell">${report.has(p.id) ? 'Wróć do zgłoszenia' : report.started ? 'Dodaj do zgłoszenia' : 'Zgłoś znalezisko'}</button><div id="near"></div>`);
+  const [lon, lat] = ol.proj.toLonLat(xy, projection), place = { ...p, xy, lon, lat };
+  showNearby(border, xy, run, place);
+  $('#tell').addEventListener('click', e => { report.addPlace(place); e.target.textContent = 'Wróć do zgłoszenia'; });
   $('#tool-more').innerHTML = '<button class="link" id="copy">Kopiuj identyfikator</button>';
   $('#copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(p.id); toast('Skopiowano identyfikator działki.'); } catch { toast('Nie udało się skopiować. Zaznacz identyfikator i skopiuj go ręcznie.'); }
@@ -290,7 +299,7 @@ async function showParcel(xy) {
 }
 const count = (n, one, few, many) => `${num(n)} ${n === 1 ? one : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? few : many}`;
 /** Zabytki w pobliżu działki: rejestr z odległościami, ewidencja z listą dla arkusza AZP. */
-function showNearby(parcel, xy, run) {
+function showNearby(parcel, xy, run, place) {
   parcelQuery = new AbortController();
   const { signal } = parcelQuery, away = heritage.RADIUS / 1000;
   $('#near').innerHTML = `<h3>Rejestr zabytków do ${away} km</h3><div id="registered" role="status"><p class="muted">Sprawdzam…</p></div>
@@ -310,6 +319,10 @@ function showNearby(parcel, xy, run) {
     };
     const row = m => `<li>${link(m.id, 'rejestr-zabytkow', m.name || 'zabytek bez nazwy')}<b>${where(m)}</b>
       <small>${m.register.title}${m.decisions.length ? `, wpis ${esc(m.decisions.at(-1))}` : ''}</small></li>`;
+    // do zgłoszenia idą tylko zabytki archeologiczne
+    const sites = items.filter(m => m.register.id === 'arch' && m.name);
+    place.register = sites.slice(0, 3).map(m => `${m.name}, ${where(m)}`);
+    place.here = sites.filter(m => where(m) === 'w tym miejscu').map(m => m.name);
     put('#registered', items.length
       ? `<ul class="near">${items.map(row).join('')}</ul>${more ? `<p class="muted">Dalej ${count(more, 'obrys', 'obrysy', 'obrysów')}. Wszystkie pokazuje warstwa „Zabytki”.</p>` : ''}
         <p class="muted">Odległości od granicy działki. Położenie w rejestrze bywa przybliżone.</p>`
@@ -317,6 +330,7 @@ function showNearby(parcel, xy, run) {
   }).catch(() => put('#registered', '<p class="muted">Serwis Narodowego Instytutu Dziedzictwa nie odpowiada. Spróbuj za chwilę.</p>'));
 
   heritage.sheets(xy, signal).then(async codes => {
+    place.sheets = codes;
     if (!codes.length) { put('#recorded', '<p class="muted">To miejsce leży poza arkuszami AZP.</p>'); return; }
     const r = await api('records?' + codes.map(c => 'sheet=' + encodeURIComponent(c)).join('&'), { signal });
     if (!r.ready) { put('#recorded', '<p class="muted">Lista ewidencji jeszcze się pobiera. Sprawdź za kilka minut.</p>'); return; }
@@ -331,15 +345,189 @@ function showNearby(parcel, xy, run) {
 }
 $$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool === tool ? null : b.dataset.tool)));
 map.on('singleclick', e => { if (tool === 'parcel') showParcel(e.coordinate); });
-addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !tool || space) return;
-  if (measuring && !$('#undo').hidden) measuring.abortDrawing(); else setTool(null);
+// ---------- przekrój ----------
+let cut = null;            // { data, feature, cursor, range, spot } otwartego przekroju
+let cutRun = 0;
+function profileStyle(f) {
+  const g = f.getGeometry();
+  const lines = markStyle(f, false).slice(0, 2);
+  if (g.getType() !== 'LineString') return lines;
+  const [a, b] = [g.getFirstCoordinate(), g.getLastCoordinate()];
+  // litery odsuwają się od linii na zewnątrz
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ux = (b[0] - a[0]) / d, uy = (b[1] - a[1]) / d;
+  return [...lines, ...[['A', a, -1], ['B', b, 1]].flatMap(([text, at, side]) => [
+    new ol.style.Style({ geometry: new ol.geom.Point(at), image: lines[1].getImage() }),
+    new ol.style.Style({ geometry: new ol.geom.Point(at), text: new ol.style.Text({ text, font: '700 15px "Segoe UI", system-ui, sans-serif',
+      offsetX: ux * side * 16, offsetY: -uy * side * 16, fill: new ol.style.Fill({ color: '#17211f' }), stroke: new ol.style.Stroke({ color: '#fff', width: 4 }) }) }),
+  ])];
+}
+function dropProfile() {
+  cut = null;
+  cutRun++;
+  $('#profile').hidden = true;
+  document.body.classList.remove('profiled');
+}
+function drawProfile() {
+  card('<p class="muted" style="margin:0">Kliknij na obszarze początek, a potem koniec przekroju.</p>');
+  measuring = new ol.interaction.Draw({ source: marks, type: 'LineString', maxPoints: 2, style: profileStyle });
+  measuring.on('drawend', e => {
+    const draw = measuring;
+    // usunięcie narzędzia w trakcie jego zdarzenia zgubiłoby linię
+    setTimeout(() => {
+      if (measuring !== draw) return;
+      map.removeInteraction(draw);
+      const ends = new ol.interaction.Modify({ features: new ol.Collection([e.feature]), insertVertexCondition: ol.events.condition.never,
+        deleteCondition: ol.events.condition.never, pixelTolerance: 14, style: [] });
+      ends.on('modifyend', () => loadProfile(e.feature));
+      map.addInteraction(measuring = ends);
+      map.getTargetElement().style.cursor = '';
+      loadProfile(e.feature);
+    }, 0);
+  });
+  map.addInteraction(measuring);
+}
+async function loadProfile(feature) {
+  const a = state.area, run = ++cutRun, g = feature.getGeometry();
+  feature.setStyle(profileStyle);
+  let data;
+  try {
+    data = section.prepare(await api(`areas/${a.id}/profile?line=${g.getCoordinates().flat().map(v => v.toFixed(2))}`));
+  } catch (e) {
+    if (run !== cutRun) return;
+    toast(e.message);
+    if (cut) g.setCoordinates(cut.data.line); else setTool('profile');
+    return;
+  }
+  if (run !== cutRun) return;
+  g.setCoordinates(data.line);               // serwer obciął to, co wystaje poza obszar
+  const spot = cut?.spot ?? new ol.Feature();
+  spot.setGeometry(undefined);
+  spot.setStyle(f => profileStyle(f));
+  if (!cut) marks.addFeature(spot);
+  cut = { data, feature, spot, cursor: null, range: null };
+  $('#card').hidden = true;
+  $('#profile').hidden = false;
+  $('#profile-title').textContent = `Przekrój A–B, ${metres(data.length)}`;
+  $('#profile-about').textContent = `Najniżej ${num(data.low, 2)}, najwyżej ${num(data.high, 2)} m n.p.m., różnica ${num(data.high - data.low, 2)} m.${data.gaps.size ? ' Linia przerywana: brak pomiaru gruntu, wysokość oszacowana.' : ''}`;
+  drawChart();
+  document.body.classList.add('profiled');
+  document.body.style.setProperty('--profile', `${$('#profile').offsetHeight}px`);
+  // oba końce mają być widoczne nad wykresem
+  const [top, right, , left] = padding(), bottom = $('#profile').offsetHeight + 40;
+  const seen = data.line.every(q => { const [x, y] = map.getPixelFromCoordinate(q); return x > left - 10 && x < innerWidth - 20 && y > 20 && y < innerHeight - bottom + 20; });
+  if (!seen) map.getView().fit(g, { padding: [top, right, bottom, left], minResolution: map.getView().getResolution(), duration: 400 });
+}
+function drawChart() {
+  if (!cut || $('#profile').hidden) return;
+  const canvas = $('#chart'), { clientWidth: w, clientHeight: h } = canvas, ratio = devicePixelRatio;
+  if (!w) return;
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  const c = canvas.getContext('2d'), { data, cursor, range, spot } = cut;
+  c.scale(ratio, ratio);
+  section.draw(c, data, w, h, { cursor, range });
+  spot.setGeometry(cursor == null ? undefined : new ol.geom.Point(section.place(data, cursor)));
+  $('#chart').setAttribute('aria-label', `Wykres wysokości. ${$('#profile-about').textContent}`);
+  $('#profile-read').textContent = rangeText() ?? (cursor == null ? `Wysokości ${times(data, w, h)}. Przeciągnij po wykresie, aby zmierzyć odcinek.`
+    : `${num(cursor * data.step, 1)} m od A: ${data.z[cursor] == null ? 'poza obszarem' : `${num(data.z[cursor], 2)} m n.p.m.${data.gaps.has(cursor) ? ' (oszacowana)' : ''}`}`);
+}
+const times = (data, w, h) => { const t = section.layout(data, w, h).times; return t === 1 ? 'w naturalnej skali' : `× ${num(t, t % 1 ? 1 : 0)}`; };
+function rangeText() {
+  const m = cut.range && section.between(cut.data, ...cut.range);
+  return m ? `Odcinek ${num(m.run, 1)} m, różnica wysokości ${num(Math.abs(m.rise), 2)} m, średni spadek ${num(m.slope)}°` : null;
+}
+{
+  const canvas = $('#chart');
+  const at = e => section.sample(cut.data, section.layout(cut.data, canvas.clientWidth, canvas.clientHeight).at(e.clientX - canvas.getBoundingClientRect().x));
+  let from = null;
+  canvas.addEventListener('pointerdown', e => {
+    if (!cut || e.button) return;
+    canvas.setPointerCapture(e.pointerId);
+    from = at(e);
+    Object.assign(cut, { cursor: from, range: null });
+    drawChart();
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!cut) return;
+    cut.cursor = at(e);
+    if (from != null) cut.range = cut.cursor === from ? null : [from, cut.cursor];
+    drawChart();
+  });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { from = null; });
+  canvas.addEventListener('pointerleave', () => { if (cut && from == null) { cut.cursor = null; drawChart(); } });
+  canvas.addEventListener('blur', () => { if (cut) { cut.cursor = null; drawChart(); } });
+  canvas.addEventListener('keydown', e => {
+    if (!cut || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    const last = cut.data.z.length - 1, now = cut.cursor ?? cut.range?.[1] ?? 0, by = Math.max(1, Math.round(last / 200)) * (e.key === 'ArrowLeft' ? -1 : 1);
+    const next = Math.max(0, Math.min(last, now + by));
+    cut.range = e.shiftKey ? [cut.range?.[0] ?? now, next] : null;
+    cut.cursor = next;
+    drawChart();
+  });
+  new ResizeObserver(drawChart).observe(canvas);
+}
+function profilePicture() {
+  const a = state.area, { data, range } = cut, today = new Date().toLocaleDateString('pl-PL');
+  const title = `${a.name}: przekrój A–B, ${metres(data.length)}`;
+  const [from, to] = data.line.map(q => { const [lon, lat] = ol.proj.toLonLat(q, projection); return `${lat.toFixed(5)} N, ${lon.toFixed(5)} E`; });
+  return section.profileShot(data, [`${title}, wysokości ${times(data, 1000, 380)}`,
+    `A: ${from}. B: ${to}. ${data.gaps.size ? 'Linia przerywana: wysokość oszacowana. ' : ''}Nalot ${a.dataset.years.join(' i ')}, dane GUGiK. Wykonano ${today}.`], range, rangeText())
+    .then(blob => ({ blob, title, kind: 'przekroj' }));
+}
+function save(blob, name) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+$('#profile-close').addEventListener('click', () => setTool(null));
+$('#profile-save').addEventListener('click', async () => {
+  try { save((await profilePicture()).blob, `${state.area.name} przekrój.jpg`); } catch (e) { toast(e.message); }
 });
+$('#profile-csv').addEventListener('click', () => save(section.csv(cut.data), `${state.area.name} przekrój.csv`));
+$('#profile-tell').addEventListener('click', () => { report.show(); report.addShot(profilePicture); });
+
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !tool || space || report.open) return;
+  if (measuring && $('#undo')?.hidden === false) measuring.abortDrawing(); else setTool(null);
+});
+
+// ---------- zgłoszenie do konserwatora ----------
+const BASES = { bdot: 'Mapa topograficzna', orto: 'Zdjęcie lotnicze' };
+/** Zrzut tego, co widać obok panelu: mapy albo modelu 3D. */
+async function shoot() {
+  const a = state.area, wide = innerWidth > 720, hidden = { left: wide ? 372 : 0, bottom: wide ? 0 : Math.round(innerHeight * .46) };
+  const view = a && state.config.views.find(v => v.id === look.view).name, today = new Date().toLocaleDateString('pl-PL');
+  const at = ([x, y]) => { const [lon, lat] = ol.proj.toLonLat([x, y], projection); return `${lat.toFixed(5)} N, ${lon.toFixed(5)} E`; };
+  if (space) {
+    const title = `${a.name}: ${view}, model 3D`;
+    return { space: true, title, blob: await spaceShot(space, hidden, [`${title}${look.height === 1 ? '' : `, wysokości × ${num(look.height, look.height % 1 ? 1 : 0)}`}`,
+      `Środek obszaru: ${at(ol.extent.getCenter(ol.extent.boundingExtent(a.ring)))}. Nalot ${a.dataset.years.join(' i ')}, dane GUGiK. Wykonano ${today}.`]) };
+  }
+  const base = $('[name=base]:checked').value;
+  const title = a ? `${a.name}: ${view}, mapa` : `${BASES[base]}${$('#shade').checked ? ' z rzeźbą terenu' : ''}`;
+  const centre = map.getCoordinateFromPixel([(innerWidth + hidden.left) / 2, (innerHeight - hidden.bottom) / 2]);
+  return { space: false, title, blob: await mapShot(map, hidden, [title,
+    `Środek: ${at(centre)}. ${a ? `Nalot ${a.dataset.years.join(' i ')}, dane` : 'Dane'} GUGiK${$('#heritage').checked || nearby.getFeatures().length ? ', zabytki NID' : ''}. Wykonano ${today}.`]) };
+}
+const report = createReport({
+  toast, shoot,
+  pick() {
+    if (space) $('[name=dim][value="2"]').click();
+    if (tool !== 'parcel') setTool('parcel');
+  },
+  changed() { $('#tell-open').classList.toggle('started', report.started); },
+});
+$('#tell-open').addEventListener('click', () => report.show());
 
 // ---------- 1. start ----------
 const polygonArea = ring => Math.abs(new ol.geom.Polygon([ring]).getArea());
 
 function leaveArea() {
+  if (tool === 'profile') setTool(null);
+  $('[data-tool=profile]').hidden = true;
   state.area = null;
   reliefLayer.setVisible(false);
   reliefLayer.setSource(null);
@@ -781,6 +969,7 @@ $('#compass').addEventListener('click', () => space?.reset());
 function showRelief(a) {
   enter();
   state.area = a;
+  $('[data-tool=profile]').hidden = false;
   look.height = null;      // przewyższenie dobiera się do każdego obszaru osobno
   const { views, goals } = state.config, gaps = a.stats.gaps;
   const source = new ol.source.ImageWMS({
@@ -801,6 +990,7 @@ function showRelief(a) {
     <div data-only="3"><div class="slider"><div class="row"><label for="height">Wysokość terenu</label><output id="height-out"></output></div><input id="height" type="range" min="1" max="8" step="0.5"></div>
       <div class="row"><span><button class="link" id="tilt">Ukośnie</button> <button class="link" id="above">Z góry</button></span><button class="link" id="photo">Zapisz obraz</button></div>
       <p class="muted">${matchMedia('(pointer: coarse)').matches ? 'Jeden palec obraca, dwa przesuwają i przybliżają.' : 'Przeciągnij, aby obrócić. Prawy przycisk przesuwa, kółko przybliża.'}</p></div>
+    <button class="link" id="tell-view">Dodaj ten widok do zgłoszenia</button>
     <h3>Czego szukasz?</h3><div class="chips">${goals.map(g => `<button data-goal="${g.id}">${g.name}</button>`).join('')}</div>
     <h3><label for="view">Sposób pokazania</label></h3><select id="view">${views.map(v => `<option value="${v.id}">${v.name}</option>`).join('')}</select>
     <p class="muted" id="about"></p><div class="legend" id="legend" hidden></div>
@@ -900,13 +1090,10 @@ function showRelief(a) {
   $('#height').addEventListener('input', e => setHeight(+e.target.value));
   $('#tilt').addEventListener('click', () => space?.reset());
   $('#above').addEventListener('click', () => space?.reset(true));
+  $('#tell-view').addEventListener('click', () => { report.show(); report.addShot(); });
   $('#photo').addEventListener('click', async () => {
     if (!space) return;
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(await space.picture());
-    link.download = `${a.name} 3D.png`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    save((await shoot()).blob, `${a.name} 3D.jpg`);
   });
 
   const sun = $('#sun');

@@ -40,6 +40,9 @@ jobs: dict[str, dict] = {}
 _files = threading.RLock()         # zapis i usuwanie plików obszaru
 
 
+MAX_SAMPLES = 4000        # punkty przekroju
+
+
 class AreaError(ValueError):
     pass
 
@@ -344,6 +347,40 @@ def elevation(meta, x, y):
     with compute_lock:
         flags = _raster(meta["id"], "flags")[r, c]
         return round(float(_raster(meta["id"], "dem")[r, c]), 2) if flags & 1 else None
+
+
+def profile(meta, start, end) -> dict:
+    """Wysokości wzdłuż odcinka, z modelu bez wygładzania. Końce poza obszarem są obcięte, a `gaps` to oszacowane miejsca."""
+    west, north, *_ = meta["grid"]
+    res = meta["res"]
+    a, b = np.array(start, float), np.array(end, float)
+    length = float(np.hypot(*(b - a)))
+    if not length:
+        raise AreaError("Początek i koniec przekroju są w tym samym miejscu.")
+    n = min(int(np.ceil(length / res)), MAX_SAMPLES) + 1
+    with compute_lock:
+        dem, flags = _raster(meta["id"], "dem"), _raster(meta["id"], "flags")
+    rows, cols = dem.shape
+
+    def sample(p, q):
+        x, y = (p[:, None] + (q - p)[:, None] * np.linspace(0, 1, n))
+        c, r = (x - west) / res, (north - y) / res
+        ok = (c >= 0) & (c < cols) & (r >= 0) & (r < rows)
+        flag = np.where(ok, flags[np.clip(r, 0, rows - 1).astype(int), np.clip(c, 0, cols - 1).astype(int)], 0)
+        return c, r, flag
+    inside = np.flatnonzero(sample(a, b)[2] & 1)
+    if len(inside) < 2:
+        raise AreaError("Przekrój musi przechodzić przez obszar.")
+    if inside[0] > 0 or inside[-1] < n - 1:       # po obcięciu liczymy od nowa, żeby próbki były równo rozłożone
+        t = inside[[0, -1]] / (n - 1)
+        a, b = a + (b - a) * t[0], a + (b - a) * t[1]
+        length = float(np.hypot(*(b - a)))
+        n = min(int(np.ceil(length / res)), MAX_SAMPLES) + 1
+    c, r, flag = sample(a, b)
+    z = ndi.map_coordinates(dem, [r - .5, c - .5], order=1, mode="nearest", output=np.float64)
+    return {"line": [a.round(2).tolist(), b.round(2).tolist()], "length": round(length, 2),
+            "z": [round(v, 2) if f & 1 else None for v, f in zip(z.tolist(), flag.tolist())],
+            "gaps": np.flatnonzero(flag & 2).tolist()}
 
 
 def heights(meta, size, smooth=0.0) -> tuple[bytes, dict]:

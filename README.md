@@ -52,6 +52,10 @@ Poprzedni wynik zostaje, dopóki nowy nie jest gotowy.
 **Widok 3D** pokazuje ten sam obraz na modelu terenu. Przewyższenie dobiera się do obszaru i można je
 zmienić suwakiem. Działa w przeglądarce (three.js), serwer wysyła tylko siatkę wysokości.
 
+**Przekrój** rysuje wysokości wzdłuż linii wskazanej na obszarze. Liczy je z zapisanego modelu, bez wygładzania
+z „Pomiń drobiazgi”. Przeciągnięcie po wykresie mierzy odcinek: długość, różnicę wysokości i spadek. Wykres
+można zapisać jako obraz, tabelę CSV albo dodać do zgłoszenia. Linia przerywana to miejsca bez pomiaru gruntu.
+
 **Działka** po kliknięciu mapy podaje numer z ULDK oraz zabytki w pobliżu:
 
 - rejestr zabytków do 3 km od granicy działki, z odległością i kierunkiem. Obrysy i nazwy przeglądarka
@@ -60,6 +64,13 @@ zmienić suwakiem. Działa w przeglądarce (three.js), serwer wysyła tylko siat
   położenia, więc odległości nie da się policzyć (`app/records.py`).
 
 Brak wpisu nie znaczy, że stanowiska nie ma. Warstwa **Zabytki** pokazuje cały rejestr na mapie.
+
+**Zgłoszenie** przygotowuje wiadomość do wojewódzkiego urzędu ochrony zabytków albo jego delegatury:
+właściwy adres według numeru działki, temat, treść i zdjęcia mapy lub modelu 3D z podziałką. Wysyła ją
+użytkownik z własnej poczty. Formularz działa w całości w przeglądarce, dane osobowe nie trafiają na serwer.
+
+Adresy są w `app/static/offices.json`, przepisane z [wykazu Ministerstwa Kultury](https://www.gov.pl/web/kultura/konserwatorzy-zabytkow)
+(data w pliku). Urząd wyznacza najdłuższy pasujący kod TERYT województwa, powiatu albo gminy.
 
 ## Dane na dysku
 

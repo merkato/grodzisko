@@ -47,8 +47,19 @@
   <button data-tool="length" aria-pressed="false" title="Zmierz długość"><svg viewBox="0 0 20 20"><path d="M3 17 17 3"/><circle cx="3.5" cy="16.5" r="2"/><circle cx="16.5" cy="3.5" r="2"/></svg><span>Długość</span></button>
   <button data-tool="area" aria-pressed="false" title="Zmierz powierzchnię"><svg viewBox="0 0 20 20"><path d="M4 5 16 3 17 15 7 17Z"/></svg><span>Powierzchnia</span></button>
   <button data-tool="parcel" aria-pressed="false" title="Sprawdź numer działki i zabytki w pobliżu"><svg viewBox="0 0 20 20"><path d="M3 3H17V17H3ZM3 10H17M11 3V10M8 10V17"/></svg><span>Działka</span></button>
+  <button data-tool="profile" aria-pressed="false" title="Przekrój wysokościowy przez obszar" hidden><svg viewBox="0 0 20 20"><path d="M2 16H18M2 13 5 12 8 5 11 11 14 9 18 12"/></svg><span>Przekrój</span></button>
+  <button id="tell-open" title="Zgłoszenie do konserwatora zabytków"><svg viewBox="0 0 20 20"><path d="M3 5H17V15H3ZM3 5 10 11 17 5"/></svg><span>Zgłoszenie</span></button>
   <div id="card" hidden></div>
 </div>
+
+<section id="profile" aria-label="Przekrój terenu" hidden>
+  <div class="row"><div><h2 id="profile-title"></h2><p class="muted" id="profile-about"></p></div>
+    <button class="link" id="profile-close">Zamknij</button></div>
+  <canvas id="chart" tabindex="0" role="img" aria-describedby="profile-read"></canvas>
+  <p id="profile-read" role="status"></p>
+  <div class="row"><span><button class="link" id="profile-save">Zapisz obraz</button><button class="link" id="profile-csv">Pobierz tabelę CSV</button></span>
+    <button class="link" id="profile-tell">Dodaj do zgłoszenia</button></div>
+</section>
 
 <div id="busy" role="status" hidden>Rysuję widok…</div>
 <div id="readout" hidden></div>

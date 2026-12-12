@@ -239,6 +239,18 @@ def elevation(area_id: str, x: float, y: float):
     return {"z": areas.elevation(areas.ready(area_id), x, y)}
 
 
+@app.get("/api/areas/{area_id}/profile")
+def profile(area_id: str, line: str = Query(max_length=120)):
+    """Przekrój terenu; `line` to x1,y1,x2,y2 w EPSG:2180."""
+    try:
+        v = [float(t) for t in line.split(",")]
+    except ValueError:
+        v = []
+    if len(v) != 4 or not all(math.isfinite(t) and abs(t) < 1e7 for t in v):
+        raise HTTPException(422, "Nieprawidłowa linia przekroju")
+    return areas.profile(areas.ready(area_id), v[:2], v[2:])
+
+
 @app.get("/api/areas/{area_id}/image")
 def image(area_id: str, bbox: str = Query(alias="BBOX"),
           width: int = Query(alias="WIDTH", ge=1, le=6000), height: int = Query(alias="HEIGHT", ge=1, le=6000),

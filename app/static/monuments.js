@@ -15,7 +15,7 @@ export const layers = REGISTERS.map(r => new ol.layer.Image({
   className: `ol-layer monuments ${r.id}`, visible: false, maxResolution: 100,
   source: new ol.source.ImageWMS({
     // w wersji 1.1.1 kolejność współrzędnych jest taka jak u nas: najpierw wschód
-    url: address(r), params: { LAYERS: r.layer, STYLES: 'Default', FORMAT: 'image/png', VERSION: '1.1.1' }, ratio: 1, hidpi: false,
+    url: address(r), params: { LAYERS: r.layer, STYLES: 'Default', FORMAT: 'image/png', VERSION: '1.1.1' }, ratio: 1, hidpi: false, crossOrigin: 'anonymous',
     attributions: 'Zabytki: Narodowy Instytut Dziedzictwa',
   }),
 }));

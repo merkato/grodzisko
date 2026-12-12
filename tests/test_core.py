@@ -154,6 +154,26 @@ def test_window_and_export(tmp_path, monkeypatch, dem):
     areas.cache.drop(meta["id"])
 
 
+def test_profile_follows_terrain_and_stays_inside(monkeypatch, dem):
+    flags = np.zeros(dem.shape, "uint8")
+    flags[:, 40:360] = 1                                # obszar: x od 20 do 180
+    flags[:, 200:210] |= 2                              # bez pomiaru: x od 100 do 105
+    monkeypatch.setattr(areas, "_raster", lambda _, name: dem if name == "dem" else flags)
+    meta = {"id": "x", "grid": [0, 200, 400, 400], "res": RES}
+    p = areas.profile(meta, (0, 100), (200, 100))
+    (x0, y0), (x1, y1) = p["line"]
+    assert abs(x0 - 20) <= RES and abs(x1 - 180) <= RES and y0 == y1 == 100
+    x = np.linspace(x0, x1, len(p["z"]))
+    assert None not in p["z"] and abs(p["length"] - (x1 - x0)) < .01
+    assert np.abs(np.array(p["z"]) - terrain(x, 100)).max() < .12
+    assert np.allclose([x[p["gaps"][0]], x[p["gaps"][-1]]], [100, 105], atol=RES)
+    back = areas.profile(meta, (200, 100), (0, 100))    # ta sama linia od drugiej strony
+    assert back["length"] == pytest.approx(p["length"], abs=RES) and back["z"][0] > back["z"][-1]
+    for bad in (((0, 0), (0, 200)), ((50, 50), (50, 50))):
+        with pytest.raises(areas.AreaError):
+            areas.profile(meta, *bad)
+
+
 def test_bad_input_is_rejected():
     with pytest.raises(areas.AreaError):
         areas.check_ring([(0, 0), (100, 100), (100, 0), (0, 100)])
@@ -328,7 +348,7 @@ def test_hidden_area_needs_login_everywhere(tmp_path, monkeypatch):
     guest.post("/api/login", json={"name": "gosc", "password": "lato"})
 
     # wszystkie adresy czytające obszar, także dodane w przyszłości
-    query = "?BBOX=0,0,50,50&WIDTH=20&HEIGHT=20&x=5&y=5"
+    query = "?BBOX=0,0,50,50&WIDTH=20&HEIGHT=20&x=5&y=5&line=5,5,40,40"
     paths = [r.path.replace("{area_id}", area_id) + query for r in main.app.routes
              if "{area_id}" in r.path and "GET" in r.methods]
     assert len(paths) >= 6

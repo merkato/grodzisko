@@ -54,10 +54,15 @@ export class View3D {
 
   render() {
     this.renderer.render(this.scene, this.camera);
+    this.onTurn(this.turn());
+  }
+
+  /** Kierunek patrzenia w stopniach, 0 = na północ. */
+  turn() {
     const d = this.camera.getWorldDirection(new THREE.Vector3());
     // patrząc pionowo w dół kierunek wyznacza góra ekranu
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
-    this.onTurn(Math.atan2(d.x + up.x, d.y + up.y) / rad);
+    return Math.atan2(d.x + up.x, d.y + up.y) / rad;
   }
 
   /** Pobiera wysokości. Zwraca proponowane przewyższenie, a gdy w międzyczasie ruszyło nowsze pobieranie: null. */
@@ -81,6 +86,7 @@ export class View3D {
 
   build(z, { cols, rows, step, range }) {
     const width = cols * step, depth = rows * step;
+    this.z = z;
     this.span = Math.max(width, depth);
     const count = cols * rows, at = new Float32Array(count * 3), uv = new Float32Array(count * 2);
     for (let i = 0, r = 0; r < rows; r++) {
@@ -203,10 +209,42 @@ export class View3D {
     this.draw();
   }
 
-  /** Obraz tego, co widać, do zapisania. */
-  picture() {
-    this.render();                    // bufor jest czytelny tylko zaraz po narysowaniu
-    return new Promise(done => this.renderer.domElement.toBlob(done, 'image/png'));
+  /** Obraz tego, co widać. Bufor jest czytelny tylko zaraz po narysowaniu, więc trzeba go od razu skopiować. */
+  capture() {
+    this.render();
+    return { canvas: this.renderer.domElement, w: this.host.clientWidth, h: this.host.clientHeight, turn: this.turn() };
+  }
+
+  /** Wysokość modelu w punkcie (przed przewyższeniem) albo null poza obszarem. */
+  ground(x, y) {
+    const { cols, rows, step, range } = this.info;
+    const c = (x + cols * step / 2) / step - .5, r = (rows * step / 2 - y) / step - .5, i = Math.floor(c), j = Math.floor(r);
+    if (i < 0 || j < 0 || i >= cols - 1 || j >= rows - 1) return null;
+    const q = [0, 1, cols, cols + 1].map(k => this.z[j * cols + i + k]);
+    if (q.includes(EMPTY)) return null;
+    const u = c - i, v = r - j;
+    return ((q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[2] * (1 - u) + q[3] * u) * v) / 65534 * range;
+  }
+
+  /** Odcinek o okrągłej długości, poziomy na ekranie i położony na terenie, możliwie blisko dołu kadru. W pikselach. */
+  ruler({ left, width, height }, round) {
+    const { clientWidth: w, clientHeight: h } = this.host, ray = new THREE.Raycaster();
+    const along = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).setZ(0).normalize();
+    const screen = p => { const q = p.clone().project(this.camera); return [(q.x + 1) / 2 * w, (1 - q.y) / 2 * h]; };
+    this.scene.updateMatrixWorld();
+    for (const part of [.86, .78, .7, .6, .5, .4]) {
+      ray.setFromCamera(new THREE.Vector2((left + width / 2) / w * 2 - 1, 1 - height * part / h * 2), this.camera);
+      const hit = ray.intersectObject(this.mesh)[0]?.point;
+      if (!hit) continue;
+      const unit = this.span / 1000, [a, b] = [screen(hit), screen(hit.clone().addScaledVector(along, unit))];
+      const length = round(width * .3 / Math.hypot(b[0] - a[0], b[1] - a[1]) * unit);
+      const points = Array.from({ length: 41 }, (_, i) => {
+        const p = hit.clone().addScaledVector(along, (i / 40 - .5) * length), z = this.ground(p.x, p.y);
+        return z == null ? null : screen(p.setZ(z * this.height));
+      });
+      if (points.every(p => p && p[0] > left && p[0] < left + width && p[1] > 0 && p[1] < height)) return { length, points };
+    }
+    return null;
   }
 
   close() {
