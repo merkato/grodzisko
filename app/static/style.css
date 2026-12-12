@@ -38,8 +38,20 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #readout { right: 16px; bottom: 34px; padding: 5px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
 #busy { left: calc(50% + 170px); top: 16px; transform: translateX(-50%); padding: 8px 14px; font-size: 14px; }
 #toast { left: 50%; top: 20px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; max-width: 460px; z-index: 5; }
-.ol-scale-line { left: 372px; bottom: 10px; background: rgb(255 255 255 / .85); }
-.ol-scale-line-inner { color: var(--ink); border-color: var(--ink); }
+.ol-scale-bar { left: 372px; bottom: 12px; padding: 9px 24px 24px 14px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); }
+.ol-scale-step-marker { display: none; }
+.ol-scale-bar .ol-scale-step-text {  bottom: 4px; font-size: 12px; text-shadow: none; color: var(--ink); }
+
+/* pomiary i działki */
+#tools { position: absolute; top: 68px; right: 16px; display: flex; flex-direction: column; padding: 4px; gap: 2px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); z-index: 2; }
+#tools > button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; font-size: 14px; padding: 7px 10px; cursor: pointer; }
+#tools > button:hover { background: var(--wash); }
+#tools > button[aria-pressed=true] { background: var(--accent-wash); color: var(--accent); font-weight: 600; }
+#tools svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+#card { position: absolute; top: 0; right: calc(100% + 8px); width: 250px; padding: 14px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); }
+#card h2 { font-variant-numeric: tabular-nums; }
+#card code { font: 600 14px/1.4 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
+#card .row { margin-top: 8px; }
 .ol-zoom { top: auto; left: auto; right: 16px; bottom: 74px; background: none; }
 .ol-zoom button { width: 36px; height: 36px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow); font-size: 20px; }
 
@@ -108,5 +120,10 @@ select, input.text { width: 100%; font: inherit; color: inherit; background: var
   #compass { top: 60px; right: 8px; }
   #busy { left: 50%; top: 110px; }
   #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 46dvh; border-radius: 14px 14px 0 0; }
-  .ol-zoom, .ol-scale-line, #readout { display: none; }
+  .ol-zoom, #readout { display: none; }
+  .ol-scale-bar { left: 8px; top: 110px; bottom: auto; }
+  #tools { top: 110px; right: 8px; }
+  #tools > button { padding: 12px; }
+  #tools > button span { display: none; }
+  #card { position: fixed; top: auto; right: 0; bottom: 0; left: 0; width: auto; padding: 18px; border-radius: 14px 14px 0 0; }
 }

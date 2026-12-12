@@ -75,11 +75,14 @@ const outline = [
 ];
 const selectionLayer = new ol.layer.Vector({ source: selection, className: 'ol-layer lines', style: outline });
 
+const marks = new ol.source.Vector();        // pomiary i obrys działki
+const marksLayer = new ol.layer.Vector({ source: marks, className: 'ol-layer lines', style: f => markStyle(f) });
+
 const saved = JSON.parse(localStorage.getItem('position') || 'null');
 const map = new ol.Map({
   target: 'map',
-  layers: [bdot, orto, shade, reliefLayer, selectionLayer],
-  controls: ol.control.defaults.defaults({ rotate: false }).extend([new ol.control.ScaleLine()]),
+  layers: [bdot, orto, shade, reliefLayer, selectionLayer, marksLayer],
+  controls: ol.control.defaults.defaults({ rotate: false }).extend([new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 110 })]),
   interactions: ol.interaction.defaults.defaults({ altShiftDragRotate: false, pinchRotate: false }),
   view: new ol.View({
     projection, extent: POLAND, constrainOnlyCenter: true, minResolution: .06, maxResolution: 1600,
@@ -149,6 +152,122 @@ $('#search').addEventListener('submit', async e => {
 });
 $('#q').addEventListener('input', () => { $('#results').hidden = true; });
 map.on('click', () => { $('#results').hidden = true; });
+
+// ---------- pomiary i działki ----------
+let tool = null, measuring = null, parcelRun = 0;
+const metres = m => m < 1000 ? `${num(m, m < 100 ? 1 : 0)} m` : `${num(m / 1000, 2)} km`;
+const surface = m2 => m2 < 1e4 ? `${num(m2)} m²` : m2 < 1e6 ? `${num(m2 / 1e4, 2)} ha` : area(m2);
+const perimeter = g => { const ring = g.getCoordinates()[0]; return new ol.geom.LineString([...ring, ring[0]]).getLength(); };
+const measured = g => (g.getType() === 'LineString' ? metres(g.getLength()) : surface(g.getArea()));
+
+function markStyle(feature, lines = true) {
+  const g = feature.getGeometry(), type = g.getType(), color = '#5b2bd9';
+  const label = feature.get('label') ?? ((type === 'LineString' && lines) || type === 'Polygon' ? measured(g) : '');
+  const at = type === 'LineString' ? new ol.geom.Point(g.getLastCoordinate()) : type === 'Polygon' ? g.getInteriorPoint() : g;
+  return [
+    new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#fff', width: 5 }), fill: new ol.style.Fill({ color: 'rgb(91 43 217 / .1)' }) }),
+    new ol.style.Style({ stroke: new ol.style.Stroke({ color, width: 2.5 }),
+      image: new ol.style.Circle({ radius: 5, fill: new ol.style.Fill({ color }), stroke: new ol.style.Stroke({ color: '#fff', width: 2 }) }) }),
+    new ol.style.Style({ geometry: at, text: new ol.style.Text({ text: label, font: '600 14px "Segoe UI", system-ui, sans-serif', overflow: true,
+      offsetY: type === 'LineString' ? -16 : 0, fill: new ol.style.Fill({ color: '#17211f' }), stroke: new ol.style.Stroke({ color: '#fff', width: 4 }) }) }),
+  ];
+}
+
+function setTool(next) {
+  if (measuring) map.removeInteraction(measuring);
+  measuring = null;
+  parcelRun++;
+  // pomiary zostają przy przejściu między długością a powierzchnią, obrys działki nie
+  if (!next || next === 'parcel' || tool === 'parcel') marks.clear();
+  tool = next;
+  $$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === tool));
+  $('#card').hidden = !tool;
+  map.getTargetElement().style.cursor = tool ? 'crosshair' : '';
+  if (tool === 'parcel') card('<p class="muted" style="margin:0">Kliknij miejsce na mapie, aby sprawdzić numer działki.</p>');
+  else if (tool) measure();
+}
+function hideTools() {
+  setTool(null);
+  $('#tools').hidden = true;
+}
+/** Treść okienka narzędzia. */
+function card(html) {
+  $('#card').innerHTML = `${html}<div class="row"><button class="link" id="tool-off">Zakończ</button><span id="tool-more"></span></div>`;
+  $('#tool-off').addEventListener('click', () => setTool(null));
+}
+
+function measure() {
+  const line = tool === 'length';
+  card(`<h2 id="measured" role="status">${line ? 'Zmierz długość' : 'Zmierz powierzchnię'}</h2><p class="muted" id="around" hidden></p>
+    <p class="muted">Klikaj kolejne punkty. Dwuklik kończy pomiar.</p>`);
+  $('#tool-more').innerHTML = '<button class="link" id="undo" hidden>Cofnij punkt</button><button class="link" id="wipe" hidden>Wyczyść</button>';
+  const buttons = active => { $('#undo').hidden = !active; $('#wipe').hidden = active || !marks.getFeatures().length; };
+  const show = g => {
+    $('#measured').textContent = measured(g);
+    $('#around').hidden = line;
+    if (!line) $('#around').textContent = `Obwód: ${metres(perimeter(g))}`;
+  };
+  buttons(false);
+  $('#undo').addEventListener('click', () => measuring.removeLastPoint());
+  $('#wipe').addEventListener('click', () => { marks.clear(); setTool(tool); });
+  measuring = new ol.interaction.Draw({ source: marks, type: line ? 'LineString' : 'Polygon', style: f => markStyle(f, line) });
+  measuring.on('drawstart', e => {
+    buttons(true);
+    e.feature.getGeometry().on('change', g => show(g.target));
+  });
+  measuring.on('drawend', e => { show(e.feature.getGeometry()); setTimeout(() => { if ($('#undo')) buttons(false); }, 0); });
+  measuring.on('drawabort', () => buttons(false));
+  map.addInteraction(measuring);
+}
+
+/** Działka z usługi ULDK (GUGiK). Pyta przeglądarka, więc nasz serwer nie bierze w tym udziału. */
+async function parcelAt([x, y]) {
+  const fields = ['id', 'voivodeship', 'county', 'commune', 'region', 'parcel', 'geom_wkt'];
+  let text;
+  try {
+    const r = await fetch(`https://uldk.gugik.gov.pl/?request=GetParcelByXY&xy=${x.toFixed(2)},${y.toFixed(2)},2180&result=${fields}&srid=2180`,
+      { signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error(r.status);
+    text = await r.text();
+  } catch { throw new Error('Usługa z numerami działek (ULDK) nie odpowiada. Spróbuj za chwilę.'); }
+  const [status, row] = text.trim().split(/\r?\n/);
+  if (/brak wynik/i.test(status)) return null;
+  const values = row?.split('|') ?? [];
+  if (values.length < fields.length) throw new Error('Usługa z numerami działek (ULDK) zwróciła błąd. Spróbuj za chwilę.');
+  return Object.fromEntries(fields.map((f, i) => [f, values[i].trim()]));
+}
+async function showParcel(xy) {
+  const run = ++parcelRun;
+  marks.clear();
+  marks.addFeature(new ol.Feature(new ol.geom.Point(xy)));
+  card('<p class="muted" style="margin:0" role="status">Sprawdzam działkę…</p>');
+  let p;
+  try { p = await parcelAt(xy); } catch (e) {
+    if (run === parcelRun) card(`<div class="note" style="margin:0" role="alert">${esc(e.message)}</div>`);
+    return;
+  }
+  if (run !== parcelRun) return;
+  if (!p) { card('<p style="margin:0" role="status">W tym miejscu nie ma działki w bazie ULDK.</p>'); return; }
+  let size = '';
+  try {
+    const g = new ol.format.WKT().readGeometry(p.geom_wkt.replace(/^SRID=\d+;/i, ''));
+    marks.clear();
+    marks.addFeature(new ol.Feature({ geometry: g, label: p.parcel }));
+    size = `<br>Powierzchnia z obrysu: ${surface(g.getArea())}`;
+  } catch { /* bez obrysu numer nadal jest przydatny */ }
+  card(`<h2 role="status">Działka ${esc(p.parcel)}</h2><p class="muted">Obręb ${esc(p.region)}, gmina ${esc(p.commune)}<br>${esc(p.county)}, ${esc(p.voivodeship)}${size}</p>
+    <p class="muted">Identyfikator</p><code>${esc(p.id)}</code>`);
+  $('#tool-more').innerHTML = '<button class="link" id="copy">Kopiuj identyfikator</button>';
+  $('#copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(p.id); toast('Skopiowano identyfikator działki.'); } catch { toast('Nie udało się skopiować. Zaznacz identyfikator i skopiuj go ręcznie.'); }
+  });
+}
+$$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool === tool ? null : b.dataset.tool)));
+map.on('singleclick', e => { if (tool === 'parcel') showParcel(e.coordinate); });
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !tool || space) return;
+  if (measuring && !$('#undo').hidden) measuring.abortDrawing(); else setTool(null);
+});
 
 // ---------- 1. start ----------
 const polygonArea = ring => Math.abs(new ol.geom.Polygon([ring]).getArea());
@@ -253,7 +372,8 @@ async body => {
 function stopDrawing() {
   if (drawing) map.removeInteraction(drawing);
   drawing = cancelDrawing = null;
-  map.getTargetElement().style.cursor = '';
+  map.getTargetElement().style.cursor = tool ? 'crosshair' : '';
+  $('#tools').hidden = !!space;
 }
 
 // `target` to istniejący obszar, któremu zmieniamy zasięg
@@ -278,6 +398,7 @@ function showDraw(shape = 'box', target = null) {
   });
   map.addInteraction(drawing);
   map.getTargetElement().style.cursor = 'crosshair';
+  hideTools();
   drawing.on('drawstart', e => e.feature.getGeometry().on('change', g => {
     const live = $('#live');
     if (live) live.textContent = `Powierzchnia: ${area(Math.abs(g.target.getArea()))}`;
@@ -356,6 +477,7 @@ function showResize(a) {
   drawing = box ? boxResizer(feature) : new ol.interaction.Modify({ features: new ol.Collection([feature]), pixelTolerance: 12 });
   cancelDrawing = () => openArea(a);
   map.addInteraction(drawing);
+  hideTools();
   fit(a.ring, .35);          // luz wokół ramki, żeby było dokąd ciągnąć
 }
 
@@ -492,7 +614,7 @@ function close3d() {
   space?.close();
   space = null;
   for (const id of ['#space', '#compass']) $(id).hidden = true;
-  for (const id of ['#map', '#layers']) $(id).hidden = false;
+  for (const id of ['#map', '#layers', '#tools']) $(id).hidden = false;
   idle();
 }
 
@@ -580,7 +702,7 @@ async function open3d() {
     throw new Error('Ta przeglądarka nie może pokazać widoku 3D. Sprawdź, czy ma włączoną akcelerację sprzętową.');
   }
   drawn = {};
-  for (const id of ['#map', '#layers', '#readout']) $(id).hidden = true;
+  for (const id of ['#map', '#layers', '#tools', '#readout']) $(id).hidden = true;
   $('#compass').hidden = false;
   await refreshNow();
   return true;

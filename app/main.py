@@ -43,8 +43,8 @@ async def guard(request: Request, call_next):
     if request.method not in ("GET", "HEAD") and request.url.path != "/api/login" and not request.state.role:
         return JSONResponse({"detail": "Zaloguj się, aby to zrobić."}, 401)
     response = await call_next(request)
-    if request.url.path.startswith("/api/") and "cache-control" not in response.headers:
-        response.headers["Cache-Control"] = "no-store"
+    if "cache-control" not in response.headers:      # pliki strony: przeglądarka pyta, czy są nowsze
+        response.headers["Cache-Control"] = "no-store" if request.url.path.startswith("/api/") else "no-cache"
     return response
 
 

@@ -28,6 +28,13 @@
   <label class="check"><input type="checkbox" id="shade" checked><span>Cieniowanie</span></label>
 </div>
 
+<div id="tools" role="group" aria-label="Narzędzia">
+  <button data-tool="length" aria-pressed="false" title="Zmierz długość"><svg viewBox="0 0 20 20"><path d="M3 17 17 3"/><circle cx="3.5" cy="16.5" r="2"/><circle cx="16.5" cy="3.5" r="2"/></svg><span>Długość</span></button>
+  <button data-tool="area" aria-pressed="false" title="Zmierz powierzchnię"><svg viewBox="0 0 20 20"><path d="M4 5 16 3 17 15 7 17Z"/></svg><span>Powierzchnia</span></button>
+  <button data-tool="parcel" aria-pressed="false" title="Sprawdź numer działki"><svg viewBox="0 0 20 20"><path d="M3 3H17V17H3ZM3 10H17M11 3V10M8 10V17"/></svg><span>Działka</span></button>
+  <div id="card" hidden></div>
+</div>
+
 <div id="busy" role="status" hidden>Rysuję widok…</div>
 <div id="readout" hidden></div>
 <div id="toast" role="status" hidden></div>
