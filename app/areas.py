@@ -137,7 +137,8 @@ def check_size(ring, res):
         raise AreaError("Obszar jest za duży dla tej dokładności. Zmniejsz go albo wybierz większe oczko.")
 
 
-def create(ring, dataset_id, res, ground, name, replace: str | None = None, owner: str = "admin") -> dict:
+def create(ring, dataset_id, res, ground, name, replace: str | None = None, owner: str = "admin",
+           hidden: bool = False) -> dict:
     """Nowy obszar albo (`replace`) nowy zasięg istniejącego. Poprzedni wynik zostaje do czasu policzenia nowego."""
     previous = None
     if replace:
@@ -156,7 +157,7 @@ def create(ring, dataset_id, res, ground, name, replace: str | None = None, owne
         "id": replace or uuid.uuid4().hex[:12], "name": name.strip()[:80] or "Bez nazwy", "ring": ring,
         "res": res, "ground": ground, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "status": "processing", "dataset": {k: v for k, v in found.items() if k != "tiles"},
-        "sheets": [t.sheet for t in found["tiles"]], "owner": owner,
+        "sheets": [t.sheet for t in found["tiles"]], "owner": owner, "hidden": hidden,
     }
     if previous:
         meta.update(created=previous["created"], previous=previous)

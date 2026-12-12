@@ -32,7 +32,7 @@ docker compose exec proxy caddy validate --config /etc/caddy/Caddyfile \
 
 ## Konta
 
-Gotowe obszary ogląda każdy, bez logowania. Administrator może wszystko. Konto `gosc` ma krótsze hasło, które
+Gotowe obszary ogląda każdy, bez logowania, oprócz oznaczonych jako ukryte: te widzą tylko zalogowani, także goście. Administrator może wszystko. Konto `gosc` ma krótsze hasło, które
 administrator ustawia i zmienia na stronie głównej; gość dodaje obszary, a zmienia i usuwa tylko te dodane przez gości.
 Nowe hasło wylogowuje wszystkich gości. Konta są w `accounts.json` w wolumenie z danymi (same skróty haseł).
 

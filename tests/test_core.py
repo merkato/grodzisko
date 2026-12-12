@@ -305,3 +305,50 @@ def test_public_looks_guest_adds_admin_rules(tmp_path, monkeypatch):
     assert anyone.post("/api/login", json={"name": "gosc", "password": "zima"}).status_code == 403
     assert anyone.post("/api/login", json={"name": "gosc", "password": "zima"}, headers={"X-Forwarded-For": "1.1.1.1, 9.9.9.9"}).status_code == 204
     assert "lato" not in (tmp_path / "accounts.json").read_text()
+
+
+def test_hidden_area_needs_login_everywhere(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import accounts, main
+    monkeypatch.setattr(areas, "AREAS", tmp_path / "areas")
+    monkeypatch.setattr(accounts, "FILE", tmp_path / "accounts.json")
+    monkeypatch.setattr(accounts, "REQUIRED", True)
+    accounts._failed.clear()
+    area_id, ring = "d" * 12, square(0, 50)
+    areas.save({"id": area_id, "name": "Skarb", "owner": "admin", "status": "ready", "created": "", "ring": ring,
+                "res": 1, "grid": [0, 50, 50, 50], "hidden": False, "dataset": {"id": "x", "system": "EVRF2007", "years": [2023], "dates": []}, "sheets": []})
+    for name, data in (("dem", np.random.rand(50, 50).astype("float32")), ("flags", np.ones((50, 50), "uint8"))):
+        with areas.rasterio.open(areas.folder(area_id) / f"{name}.tif", "w", driver="GTiff", width=50, height=50,
+                                 count=1, dtype=data.dtype) as f:
+            f.write(data, 1)
+    accounts.set_password("karol", "admin", "dlugie-haslo")
+    accounts.set_guest("lato")
+    anyone, admin, guest = (TestClient(main.app) for _ in range(3))
+    admin.post("/api/login", json={"name": "karol", "password": "dlugie-haslo"})
+    guest.post("/api/login", json={"name": "gosc", "password": "lato"})
+
+    # wszystkie adresy czytające obszar, także dodane w przyszłości
+    query = "?BBOX=0,0,50,50&WIDTH=20&HEIGHT=20&x=5&y=5"
+    paths = [r.path.replace("{area_id}", area_id) + query for r in main.app.routes
+             if "{area_id}" in r.path and "GET" in r.methods]
+    assert len(paths) >= 6
+    assert [(p, r.text[:200]) for p in paths if (r := anyone.get(p)).status_code != 200] == []
+    assert guest.patch("/api/areas/" + area_id, json={"hidden": True}).status_code == 403
+    assert admin.patch("/api/areas/" + area_id, json={"hidden": True}).json()["name"] == "Skarb"
+    for p in paths:
+        hidden, missing = anyone.get(p), anyone.get(p.replace(area_id, "e" * 12))
+        assert hidden.status_code == 404 and hidden.json() == missing.json(), p
+        assert anyone.get(p.replace("/d", "/%64", 1)).status_code == 404
+        for c in (admin, guest):
+            assert c.get(p).status_code == 200 and c.get(p).headers["cache-control"] == "no-store", p
+    assert anyone.get("/api/areas").json() == [] and len(guest.get("/api/areas").json()) == 1
+
+    # zmiana zasięgu nie odkrywa obszaru, także gdy przeglądarka o tym nie wspomni
+    seen = {}
+    monkeypatch.setattr(areas, "create", lambda *a, **k: seen.update(k) or {})
+    body = {"ring": ring, "dataset": "x"}
+    assert admin.put("/api/areas/" + area_id, json=body).status_code == 200 and seen["hidden"] is True
+    admin.post("/api/areas", json=body | {"hidden": True})
+    assert seen["hidden"] is True
+    assert admin.patch("/api/areas/" + area_id, json={"hidden": False}).status_code == 200
+    assert len(anyone.get("/api/areas").json()) == 1

@@ -310,7 +310,7 @@ async function showHome() {
       if (!role) $('#mine').innerHTML = '<p class="muted">Nie ma jeszcze żadnych obszarów.</p>';
       return;
     }
-    const describe = a => a.status === 'ready' ? `${area(polygonArea(a.ring))}, nalot ${a.dataset.years.join(' i ')}`
+    const describe = a => a.status === 'ready' ? `${area(polygonArea(a.ring))}, nalot ${a.dataset.years.join(' i ')}${a.hidden && login ? ', ukryty' : ''}`
       : a.status === 'error' ? 'Nie udało się przeliczyć' : 'W trakcie obliczeń';
     $('#mine').innerHTML = `<h3>${login ? 'Obszary' : 'Moje obszary'}</h3><ul class="list">${items.map((a, i) => `<li>
       <button data-i="${i}"><strong>${esc(a.name)}</strong><small>${describe(a)}</small></button>
@@ -527,6 +527,7 @@ async function showDatasets(ring, target = null) {
   show(`<h3>Pomiar laserowy</h3>${option(sets[0], 0)}
     ${sets.length > 1 ? `<details><summary>Inne naloty (${sets.length - 1})</summary>${sets.slice(1).map((d, i) => option(d, i + 1)).join('')}</details>` : ''}
     <h3><label for="name">Nazwa obszaru</label></h3><input class="text" id="name" maxlength="80" placeholder="np. Stradów, gród">
+    ${state.config.login && !target ? '<label class="toggle"><input type="checkbox" id="hide"> Ukryj: zobaczą go tylko zalogowani</label>' : ''}
     <details><summary>Ustawienia dokładności</summary>
       <h3>Wielkość oczka</h3><div class="seg">${[.25, .5, 1].map(r => `<label><input type="radio" name="res" value="${r}" ${r === defaultRes ? 'checked' : ''} ${fits(r) ? '' : 'disabled'}><span>${num(r * 100)} cm</span></label>`).join('')}</div>
       <p class="muted">50 cm pasuje do większości danych. 25 cm ma sens przy ponad 10 punktach na m².</p>
@@ -544,7 +545,7 @@ async function showDatasets(ring, target = null) {
     go.disabled = true;
     try {
       const a = await api(target ? 'areas/' + target.id : 'areas', { method: target ? 'PUT' : 'POST', body: {
-        ring, dataset: chosen().id, res: +$('[name=res]:checked', panel).value, ground: $('#ground').value,
+        ring, dataset: chosen().id, res: +$('[name=res]:checked', panel).value, ground: $('#ground').value, hidden: !!$('#hide')?.checked,
         name: $('#name').value.trim() || `Obszar ${new Date().toLocaleDateString('pl-PL')}`,
       } });
       if (current()) openArea(a);
@@ -570,7 +571,7 @@ function showError(a) {
   $('#back').addEventListener('click', showHome);
   $('#retry')?.addEventListener('click', async () => {
     try {
-      const b = await api('areas', { body: { ring: a.ring, dataset: a.dataset.id, res: a.res, ground: a.ground, name: a.name } });
+      const b = await api('areas', { body: { ring: a.ring, dataset: a.dataset.id, res: a.res, ground: a.ground, name: a.name, hidden: !!a.hidden } });
       await api('areas/' + a.id, { method: 'DELETE' });
       openArea(b);
     } catch (e) { toast(e.message); }
@@ -726,6 +727,8 @@ function showRelief(a) {
   reliefLayer.setVisible(true);
   panel.innerHTML = `<button class="link" id="back">Wszystkie obszary</button><h2>${esc(a.name)}</h2>
     <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span>${mayEdit(a) ? '<button class="link" id="resize">Zmień zasięg</button>' : ''}</div>
+    ${!state.config.login ? '' : mayEdit(a) ? `<label class="toggle"><input type="checkbox" id="hide" ${a.hidden ? 'checked' : ''}> Ukryty: widzą go tylko zalogowani</label>`
+    : a.hidden ? '<p class="muted">Ukryty: widzą go tylko zalogowani</p>' : ''}
     ${a.notice ? `<div class="note">${esc(a.notice)}</div>` : ''}
     <div class="seg" role="radiogroup" aria-label="Rodzaj widoku"><label><input type="radio" name="dim" value="2" checked><span>Mapa</span></label><label><input type="radio" name="dim" value="3"><span>Widok 3D</span></label></div>
     <div data-only="3"><div class="slider"><div class="row"><label for="height">Wysokość terenu</label><output id="height-out"></output></div><input id="height" type="range" min="1" max="8" step="0.5"></div>
@@ -755,6 +758,16 @@ function showRelief(a) {
       Punkty gruntu: ${num(a.stats.ground_points)} (${num(a.stats.ground_density, 1)} na m²), ${a.stats.ground_method === 'own' ? 'własny filtr' : 'klasyfikacja GUGiK'}.<br>Arkusze: ${a.sheets.map(esc).join(', ')}.</p></details>`;
   $('#back').addEventListener('click', showHome);
   $('#resize')?.addEventListener('click', () => showResize(a));
+  $('#hide')?.addEventListener('change', async e => {
+    const box = e.target, hidden = box.checked;
+    box.disabled = true;
+    try {
+      await api('areas/' + a.id, { method: 'PATCH', body: { hidden } });
+      a.hidden = hidden;
+      toast(hidden ? 'Ukryto. Bez logowania nikt nie zobaczy tego obszaru.' : 'Obszar jest teraz publiczny.');
+    } catch (err) { box.checked = !hidden; toast(err.message); }
+    box.disabled = false;
+  });
 
   const sync = () => {
     const v = views.find(x => x.id === look.view);

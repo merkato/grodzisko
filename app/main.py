@@ -30,7 +30,18 @@ async def lifespan(_):
     yield
 
 
-app = FastAPI(title="Grodzisko", lifespan=lifespan)
+def visible(request: Request):
+    """Bez logowania widać tylko gotowe i nieukryte obszary. Działa dla każdego adresu z {area_id}, także nowych."""
+    area_id = request.path_params.get("area_id")
+    if area_id and not request.state.role and not public(areas.load(area_id)):
+        raise KeyError(area_id)       # 404, żeby nie zdradzać, że obszar istnieje
+
+
+def public(meta: dict) -> bool:
+    return meta["status"] == "ready" and not meta.get("hidden")
+
+
+app = FastAPI(title="Grodzisko", lifespan=lifespan, dependencies=[Depends(visible)])
 Coord = tuple[float, float]
 heavy = threading.Semaphore(3)     # duże obrazy naraz; przy otwartej stronie chroni pamięć serwera
 GUEST_JOBS = 3
@@ -55,14 +66,6 @@ def who(request: Request) -> str | None:
 Role = Annotated[str | None, Depends(who)]
 
 
-def seen(area_id: str, role: Role) -> dict:
-    """Obszar do oglądania. Niegotowe widzą tylko zalogowani."""
-    meta = areas.load(area_id)
-    if not role and meta["status"] != "ready":
-        raise KeyError(area_id)
-    return meta
-
-
 def owned(area_id: str, role: Role) -> dict:
     """Obszar do zmiany: administrator zmienia wszystkie, gość tylko dodane przez gości."""
     meta = areas.load(area_id)
@@ -71,7 +74,7 @@ def owned(area_id: str, role: Role) -> dict:
     return meta
 
 
-Seen, Owned = Annotated[dict, Depends(seen)], Annotated[dict, Depends(owned)]
+Owned = Annotated[dict, Depends(owned)]
 
 
 @app.exception_handler(accounts.LoginError)
@@ -104,10 +107,12 @@ class NewArea(Selection):
     res: Literal[0.25, 0.5, 1.0] = 0.5
     ground: Literal["auto", "classes", "own"] = "auto"
     name: str = ""
+    hidden: bool = False
 
 
-class Rename(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+class Change(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=80)
+    hidden: bool | None = None
 
 
 def look(view: str = "lokalny", scale: float = Query(20, ge=3, le=100), contrast: float = Query(1, ge=.2, le=5),
@@ -165,13 +170,13 @@ def datasets(sel: Selection):
 
 @app.get("/api/areas")
 def list_areas(role: Role):
-    return [a for a in areas.list_all() if role or a["status"] == "ready"]
+    return [a for a in areas.list_all() if role or public(a)]
 
 
 @app.post("/api/areas", status_code=201)
 def create_area(a: NewArea, role: Role):
     queue_limit(role)
-    return areas.create(a.ring, a.dataset, a.res, a.ground, a.name, owner=role)
+    return areas.create(a.ring, a.dataset, a.res, a.ground, a.name, owner=role, hidden=a.hidden)
 
 
 def queue_limit(role):
@@ -180,14 +185,16 @@ def queue_limit(role):
 
 
 @app.get("/api/areas/{area_id}")
-def get_area(meta: Seen):
-    return meta
+def get_area(area_id: str):
+    return areas.load(area_id)
 
 
 @app.patch("/api/areas/{area_id}")
-def rename_area(area_id: str, body: Rename, _: Owned):
+def edit_area(area_id: str, body: Change, _: Owned):
     meta = areas.ready(area_id)
-    meta["name"] = body.name.strip() or meta["name"]
+    meta["name"] = (body.name or "").strip() or meta["name"]
+    if body.hidden is not None:
+        meta["hidden"] = body.hidden
     areas.save(meta)
     return meta
 
@@ -195,7 +202,8 @@ def rename_area(area_id: str, body: Rename, _: Owned):
 @app.put("/api/areas/{area_id}")
 def change_area(area_id: str, a: NewArea, meta: Owned, role: Role):
     queue_limit(role)
-    return areas.create(a.ring, a.dataset, a.res, a.ground, a.name, replace=area_id, owner=meta.get("owner", "admin"))
+    return areas.create(a.ring, a.dataset, a.res, a.ground, a.name, replace=area_id,
+                        owner=meta.get("owner", "admin"), hidden=meta.get("hidden", False))
 
 
 @app.post("/api/areas/{area_id}/cancel", status_code=204)
@@ -206,6 +214,11 @@ def cancel_area(area_id: str, _: Owned):
 @app.delete("/api/areas/{area_id}", status_code=204)
 def delete_area(area_id: str, _: Owned):
     areas.delete(area_id)
+
+
+def keep(meta: dict) -> str:
+    """Ukryte obszary nie zostają w pamięci przeglądarki po wylogowaniu."""
+    return "no-store" if meta.get("hidden") else "private, max-age=3600"
 
 
 @app.get("/api/areas/{area_id}/legend")
@@ -233,7 +246,7 @@ def image(area_id: str, bbox: str = Query(alias="BBOX"),
     meta = areas.ready(area_id)
     with heavy:
         png = areas.window(meta, box, (width, height), gaps, **p)
-    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    return Response(png, media_type="image/png", headers={"Cache-Control": keep(meta)})
 
 
 @app.get("/api/areas/{area_id}/mesh")
@@ -242,7 +255,7 @@ def mesh(area_id: str, size: int = Query(1000, ge=50, le=1500), smooth: float = 
     with heavy:
         data, info = areas.heights(meta, size, smooth)
     return Response(data, media_type="application/octet-stream",
-                    headers={"X-Mesh": json.dumps(info), "Cache-Control": "private, max-age=3600"})
+                    headers={"X-Mesh": json.dumps(info), "Cache-Control": keep(meta)})
 
 
 @app.get("/api/areas/{area_id}/export")
