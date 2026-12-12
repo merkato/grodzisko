@@ -4,7 +4,7 @@ import pytest
 import rasterio
 from shapely.geometry import Polygon
 
-from app import areas, dtm, geoportal, relief, store
+from app import areas, dtm, geoportal, records, relief, store
 
 RES = 0.5
 
@@ -352,3 +352,29 @@ def test_hidden_area_needs_login_everywhere(tmp_path, monkeypatch):
     assert seen["hidden"] is True
     assert admin.patch("/api/areas/" + area_id, json={"hidden": False}).status_code == 200
     assert len(anyone.get("/api/areas").json()) == 1
+
+
+def test_records_are_found_by_sheet(tmp_path, monkeypatch):
+    head = "INSPIRE_ID;NAZWA;OBSZAR_AZP;CHRONOLOGIA;FUNKCJA;MIEJSCOWOSC;GMINA;POWIAT"
+    rows = ["A;Łęg, st. 10;076-015;średniowiecze;osada;Łęg;Łęg;p", "B;Łęg, st. 2;76-15;średniowiecze;grodzisko;Łęg;Łęg;p",
+            "C;Łęg, st. 2;76-15;neolit;osada;Łęg;Łęg;p", "D;Inne, st. 1;76-16;;osada;Inne;Łęg;p", "E;Bez arkusza;;;osada;;;p"]
+    source, db = tmp_path / "e.csv", tmp_path / "e.db"
+    source.write_text("\n".join([head, *rows]), encoding="cp1250")
+    monkeypatch.setattr(records, "DB", db)
+    assert records.on_sheets(["76-15"]) == {"ready": False}
+    records.build(source, db, "2026-09-30")
+    assert records.info() == {"date": "2026-09-30", "count": 4}
+    found = records.on_sheets(["076-015", "bzdura"])
+    assert found["sheets"] == ["76-15"]
+    assert [s["name"] for s in found["sites"]] == ["Łęg, st. 2", "Łęg, st. 10"]
+    assert found["sites"][0]["functions"] == ["grodzisko", "osada"] and found["sites"][0]["form"]
+    assert not found["sites"][1]["form"]
+
+
+def test_broken_records_file_keeps_old_database(tmp_path):
+    source, db = tmp_path / "e.csv", tmp_path / "e.db"
+    db.write_bytes(b"stara")
+    source.write_text("A;B\n1;2", encoding="cp1250")
+    with pytest.raises(ValueError):
+        records.build(source, db, "2026-09-30")
+    assert db.read_bytes() == b"stara"

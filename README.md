@@ -52,11 +52,24 @@ Poprzedni wynik zostaje, dopóki nowy nie jest gotowy.
 **Widok 3D** pokazuje ten sam obraz na modelu terenu. Przewyższenie dobiera się do obszaru i można je
 zmienić suwakiem. Działa w przeglądarce (three.js), serwer wysyła tylko siatkę wysokości.
 
+**Działka** po kliknięciu mapy podaje numer z ULDK oraz zabytki w pobliżu:
+
+- rejestr zabytków do 3 km od granicy działki, z odległością i kierunkiem. Obrysy i nazwy przeglądarka
+  pobiera wprost z usług WMS Narodowego Instytutu Dziedzictwa (`app/static/monuments.js`),
+- stanowiska z ewidencji archeologicznej z tego samego arkusza AZP. Publiczny wykaz nie podaje ich
+  położenia, więc odległości nie da się policzyć (`app/records.py`).
+
+Brak wpisu nie znaczy, że stanowiska nie ma. Warstwa **Zabytki** pokazuje cały rejestr na mapie.
+
 ## Dane na dysku
 
 `data/laz` to pobrane arkusze, `data/areas` to gotowe obszary (kilka MB każdy). Arkusze zajmują razem
 najwyżej 30 GB: gdy brakuje miejsca, znikają najdawniej używane. Gotowych obszarów to nie dotyczy,
 a przy zmianie zasięgu brakujące arkusze pobiorą się ponownie.
+
+`data/ewidencja.db` (około 70 MB) to ewidencja zabytków archeologicznych NID z dane.gov.pl, na licencji
+CC BY 4.0. Serwer pobiera ją w tle po pierwszym uruchomieniu (plik źródłowy ma 160 MB) i co tydzień
+sprawdza, czy jest nowsza.
 
 | Zmienna | Domyślnie | Znaczenie |
 |---|---|---|

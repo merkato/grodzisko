@@ -1,4 +1,6 @@
 /* global ol, proj4 */
+import * as heritage from './monuments.js';
+
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -75,13 +77,15 @@ const outline = [
 ];
 const selectionLayer = new ol.layer.Vector({ source: selection, className: 'ol-layer lines', style: outline });
 
+const nearby = new ol.source.Vector();       // zabytki znalezione przy sprawdzaniu działki
+const nearbyLayer = new ol.layer.Vector({ source: nearby, className: 'ol-layer lines', style: f => monumentStyle(f) });
 const marks = new ol.source.Vector();        // pomiary i obrys działki
 const marksLayer = new ol.layer.Vector({ source: marks, className: 'ol-layer lines', style: f => markStyle(f) });
 
 const saved = JSON.parse(localStorage.getItem('position') || 'null');
 const map = new ol.Map({
   target: 'map',
-  layers: [bdot, orto, shade, reliefLayer, selectionLayer, marksLayer],
+  layers: [bdot, orto, shade, reliefLayer, ...heritage.layers, selectionLayer, nearbyLayer, marksLayer],
   controls: ol.control.defaults.defaults({ rotate: false }).extend([new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 110 })]),
   interactions: ol.interaction.defaults.defaults({ altShiftDragRotate: false, pinchRotate: false }),
   view: new ol.View({
@@ -104,6 +108,8 @@ function updateBase() {
   const base = $('[name=base]:checked').value;
   bdot.setVisible(base === 'bdot');
   orto.setVisible(base === 'orto');
+  heritage.layers.forEach(l => l.setVisible($('#heritage').checked));
+  $('#map').classList.toggle('photo', base === 'orto');
   // gdy rzeźba jest mnożona z mapą, krajowe cieniowanie tylko by przeszkadzało
   shade.setVisible($('#shade').checked && !(state.area && look.blend));
 }
@@ -154,7 +160,7 @@ $('#q').addEventListener('input', () => { $('#results').hidden = true; });
 map.on('click', () => { $('#results').hidden = true; });
 
 // ---------- pomiary i działki ----------
-let tool = null, measuring = null, parcelRun = 0;
+let tool = null, measuring = null, parcelRun = 0, parcelQuery = null;
 const metres = m => m < 1000 ? `${num(m, m < 100 ? 1 : 0)} m` : `${num(m / 1000, 2)} km`;
 const surface = m2 => m2 < 1e4 ? `${num(m2)} m²` : m2 < 1e6 ? `${num(m2 / 1e4, 2)} ha` : area(m2);
 const perimeter = g => { const ring = g.getCoordinates()[0]; return new ol.geom.LineString([...ring, ring[0]]).getLength(); };
@@ -173,10 +179,28 @@ function markStyle(feature, lines = true) {
   ];
 }
 
+function monumentStyle(feature) {
+  const color = feature.get('kind') === 'arch' ? '#b34700' : '#1d4f91', point = feature.getGeometry().getType() === 'Point';
+  const stroke = (c, width) => new ol.style.Stroke({ color: c, width });
+  return [
+    new ol.style.Style({ stroke: stroke('#fff', 4.5), fill: new ol.style.Fill({ color: color + '22' }) }),
+    new ol.style.Style({ stroke: stroke(color, 2),
+      image: new ol.style.RegularShape({ points: 4, radius: 8, angle: Math.PI / 4, fill: new ol.style.Fill({ color }), stroke: stroke('#fff', 2) }),
+      text: new ol.style.Text({ text: feature.get('label'), font: '600 13px "Segoe UI", system-ui, sans-serif', overflow: true,
+        offsetY: point ? -16 : 0, fill: new ol.style.Fill({ color }), stroke: stroke('#fff', 4) }) }),
+  ];
+}
+/** Kończy sprawdzanie działki: odpowiedzi w drodze są już niepotrzebne. */
+function dropParcel() {
+  parcelQuery?.abort();
+  nearby.clear();
+  return ++parcelRun;
+}
+
 function setTool(next) {
   if (measuring) map.removeInteraction(measuring);
   measuring = null;
-  parcelRun++;
+  dropParcel();
   // pomiary zostają przy przejściu między długością a powierzchnią, obrys działki nie
   if (!next || next === 'parcel' || tool === 'parcel') marks.clear();
   tool = next;
@@ -237,7 +261,7 @@ async function parcelAt([x, y]) {
   return Object.fromEntries(fields.map((f, i) => [f, values[i].trim()]));
 }
 async function showParcel(xy) {
-  const run = ++parcelRun;
+  const run = dropParcel();
   marks.clear();
   marks.addFeature(new ol.Feature(new ol.geom.Point(xy)));
   card('<p class="muted" style="margin:0" role="status">Sprawdzam działkę…</p>');
@@ -248,19 +272,62 @@ async function showParcel(xy) {
   }
   if (run !== parcelRun) return;
   if (!p) { card('<p style="margin:0" role="status">W tym miejscu nie ma działki w bazie ULDK.</p>'); return; }
-  let size = '';
+  let size = '', border = [[xy]];
   try {
     const g = new ol.format.WKT().readGeometry(p.geom_wkt.replace(/^SRID=\d+;/i, ''));
     marks.clear();
     marks.addFeature(new ol.Feature({ geometry: g, label: p.parcel }));
     size = `<br>Powierzchnia z obrysu: ${surface(g.getArea())}`;
+    border = g.getType() === 'MultiPolygon' ? g.getCoordinates().flat() : g.getCoordinates();
   } catch { /* bez obrysu numer nadal jest przydatny */ }
   card(`<h2 role="status">Działka ${esc(p.parcel)}</h2><p class="muted">Obręb ${esc(p.region)}, gmina ${esc(p.commune)}<br>${esc(p.county)}, ${esc(p.voivodeship)}${size}</p>
-    <p class="muted">Identyfikator</p><code>${esc(p.id)}</code>`);
+    <p class="muted">Identyfikator</p><code>${esc(p.id)}</code><div id="near"></div>`);
+  showNearby(border, xy, run);
   $('#tool-more').innerHTML = '<button class="link" id="copy">Kopiuj identyfikator</button>';
   $('#copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(p.id); toast('Skopiowano identyfikator działki.'); } catch { toast('Nie udało się skopiować. Zaznacz identyfikator i skopiuj go ręcznie.'); }
   });
+}
+const count = (n, one, few, many) => `${num(n)} ${n === 1 ? one : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? few : many}`;
+/** Zabytki w pobliżu działki: rejestr z odległościami, ewidencja z listą dla arkusza AZP. */
+function showNearby(parcel, xy, run) {
+  parcelQuery = new AbortController();
+  const { signal } = parcelQuery, away = heritage.RADIUS / 1000;
+  $('#near').innerHTML = `<h3>Rejestr zabytków do ${away} km</h3><div id="registered" role="status"><p class="muted">Sprawdzam…</p></div>
+    <h3>Ewidencja archeologiczna</h3><div id="recorded" role="status"><p class="muted">Sprawdzam…</p></div>`;
+  const put = (id, html) => { if (run === parcelRun) $(id).innerHTML = html; };
+  const link = (id, register, name) => (id ? `<a href="${esc(heritage.page(id, register))}" target="_blank" rel="noopener">${esc(name)}</a>` : `<span>${esc(name)}</span>`);
+
+  heritage.registered(parcel, signal).then(found => {
+    if (run !== parcelRun) return;
+    const items = found.flatMap(f => f.items).sort((a, b) => a.distance - b.distance);
+    const more = found.reduce((n, f) => n + f.more, 0);
+    nearby.addFeatures(items.map(m => new ol.Feature({ geometry: m.geometry, label: m.name, kind: m.register.id })));
+    const where = m => {
+      if (m.distance >= 1) return `${metres(m.distance)} ${heritage.direction(m)}`;
+      const spot = heritage.gap([[xy]], m.rings);      // na dużej działce liczy się też odległość od klikniętego miejsca
+      return spot.distance < 1 ? 'w tym miejscu' : `na tej działce, ${metres(spot.distance)} ${heritage.direction(spot)} od klikniętego miejsca`;
+    };
+    const row = m => `<li>${link(m.id, 'rejestr-zabytkow', m.name || 'zabytek bez nazwy')}<b>${where(m)}</b>
+      <small>${m.register.title}${m.decisions.length ? `, wpis ${esc(m.decisions.at(-1))}` : ''}</small></li>`;
+    put('#registered', items.length
+      ? `<ul class="near">${items.map(row).join('')}</ul>${more ? `<p class="muted">Dalej ${count(more, 'obrys', 'obrysy', 'obrysów')}. Wszystkie pokazuje warstwa „Zabytki”.</p>` : ''}
+        <p class="muted">Odległości od granicy działki. Położenie w rejestrze bywa przybliżone.</p>`
+      : `<p class="muted">Brak wpisów do ${away} km od granicy działki.</p>`);
+  }).catch(() => put('#registered', '<p class="muted">Serwis Narodowego Instytutu Dziedzictwa nie odpowiada. Spróbuj za chwilę.</p>'));
+
+  heritage.sheets(xy, signal).then(async codes => {
+    if (!codes.length) { put('#recorded', '<p class="muted">To miejsce leży poza arkuszami AZP.</p>'); return; }
+    const r = await api('records?' + codes.map(c => 'sheet=' + encodeURIComponent(c)).join('&'), { signal });
+    if (!r.ready) { put('#recorded', '<p class="muted">Lista ewidencji jeszcze się pobiera. Sprawdź za kilka minut.</p>'); return; }
+    const about = s => [s.functions.join(', '), s.periods.join(', ')].filter(Boolean).join('; ');
+    const list = sites => `<ul class="near">${sites.map(s => `<li>${link(s.id, 'ewidencja-zabytkow', s.name)}<small>${esc(about(s))}</small></li>`).join('')}</ul>`;
+    const forms = r.sites.filter(s => s.form), rest = r.sites.filter(s => !s.form);
+    put('#recorded', `<p class="muted">Arkusz AZP ${r.sheets.map(esc).join(', ')}: ${count(r.sites.length, 'stanowisko', 'stanowiska', 'stanowisk')}. Ewidencja nie podaje położenia, mogą leżeć kilka kilometrów stąd.</p>
+      ${forms.length ? `<h4>Grody, kurhany, fortyfikacje</h4>${list(forms)}` : ''}
+      ${rest.length ? `<details><summary>${forms.length ? 'Pozostałe' : 'Pokaż listę'} (${num(rest.length)})</summary>${list(rest)}</details>` : ''}
+      <p class="muted">Stan na ${esc(r.date.split('-').reverse().join('.'))}. Brak wpisu nie oznacza, że miejsce jest nieznane.</p>`);
+  }).catch(() => put('#recorded', '<p class="muted">Nie udało się sprawdzić ewidencji. Spróbuj za chwilę.</p>'));
 }
 $$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.dataset.tool === tool ? null : b.dataset.tool)));
 map.on('singleclick', e => { if (tool === 'parcel') showParcel(e.coordinate); });

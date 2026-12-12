@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import accounts, areas, geoportal, relief, store
+from . import accounts, areas, geoportal, records, relief, store
 
 
 def warm_up():
@@ -27,6 +27,7 @@ def warm_up():
 async def lifespan(_):
     store.trim(areas.LAZ)
     threading.Thread(target=warm_up, daemon=True).start()
+    records.start()
     yield
 
 
@@ -161,6 +162,11 @@ def guest_password(body: Password, role: Role):
 @app.get("/api/search")
 def search(q: str = Query(min_length=2, max_length=200)):
     return geoportal.geocode(q)
+
+
+@app.get("/api/records")
+def archaeological_records(sheet: Annotated[list[str], Query(min_length=1, max_length=6)]):
+    return records.on_sheets(sheet)
 
 
 @app.post("/api/datasets")

@@ -32,6 +32,7 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #layers input[type=radio] { position: absolute; opacity: 0; }
 #layers input[type=radio]:checked + span { background: var(--accent-wash); color: var(--accent); font-weight: 600; }
 #layers input:focus-visible + span { outline: 2px solid var(--accent); }
+#layers .long { font-weight: inherit; }
 #layers .check { display: flex; align-items: center; border-left: 1px solid var(--line); padding-left: 10px; }
 #layers .check span { padding-left: 6px; }
 #layers .check input { accent-color: var(--accent); margin: 0; }
@@ -52,6 +53,25 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #card h2 { font-variant-numeric: tabular-nums; }
 #card code { font: 600 14px/1.4 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
 #card .row { margin-top: 8px; }
+#card:has(#near) { width: 320px; max-height: calc(100dvh - 160px); overflow: auto; scrollbar-width: thin; }
+#card h4 { margin: 10px 0 0; font-size: 14px; }
+#card details { margin-top: 10px; }
+.near { list-style: none; margin: 4px 0 0; padding: 0; font-size: 14px; }
+.near li { padding: 7px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.near li:first-child { border-top: 0; }
+.near li > * { display: block; }
+.near a { color: var(--accent); text-underline-offset: 2px; }
+.near b { font-variant-numeric: tabular-nums; }
+.near small { color: var(--muted); font-size: 13px; }
+/* usługa rysuje szare pola z czarnym obrysem; filtry z index.html robią z tego kolorowy obrys i prawie białe pole,
+   a mnożenie zostawia barwy reliefu pod spodem czytelne */
+.monuments { mix-blend-mode: multiply; }
+.monuments.arch { filter: url(#arch-ink); }
+.monuments.build { filter: url(#build-ink); }
+/* zdjęcie jest ciemne, więc tam obrys rozjaśnia tło zamiast je przyciemniać */
+.photo .monuments { mix-blend-mode: screen; }
+.photo .monuments.arch { filter: url(#arch-light); }
+.photo .monuments.build { filter: url(#build-light); }
 .ol-zoom { top: auto; left: auto; right: 16px; bottom: 74px; background: none; }
 .ol-zoom button { width: 36px; height: 36px; background: var(--paper); color: var(--ink); box-shadow: var(--shadow); font-size: 20px; }
 
@@ -116,10 +136,14 @@ select, input.text { width: 100%; font: inherit; color: inherit; background: var
 
 @media (max-width: 720px) {
   #search { left: 8px; right: 8px; top: 8px; width: auto; }
-  #layers { top: 60px; right: 8px; }
+  #layers { top: 60px; right: 8px; font-size: 13px; }
+  #layers span { padding: 6px 7px; }
+  #layers .check { padding-left: 7px; }
+  #layers .long { display: none; }
   #compass { top: 60px; right: 8px; }
   #busy { left: 50%; top: 110px; }
   #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 46dvh; border-radius: 14px 14px 0 0; }
+  #card:has(#near) { width: auto; max-height: 60dvh; }
   .ol-zoom, #readout { display: none; }
   .ol-scale-bar { left: 8px; top: 110px; bottom: auto; }
   #tools { top: 110px; right: 8px; }
