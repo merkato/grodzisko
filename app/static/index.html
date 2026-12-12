@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grodzisko</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><g fill='none' stroke='%2315616d' stroke-width='3'><circle cx='16' cy='16' r='13'/><circle cx='16' cy='16' r='6'/></g></svg>">
+<link rel="stylesheet" href="vendor/ol.css">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<div id="map" aria-label="Mapa"></div>
+<div id="space" hidden></div>
+<button id="compass" aria-label="Ustaw północ na górze" title="Północ. Kliknij, aby wrócić do widoku początkowego" hidden>
+  <svg viewBox="-20 -20 40 40"><path d="M0-15 6 0H-6Z" fill="#c2185b"/><path d="M0 15 6 0H-6Z" fill="#9aa5a3"/></svg></button>
+
+<form id="search" role="search">
+  <input id="q" type="search" autocomplete="off" placeholder="Miejscowość, adres albo współrzędne" aria-label="Szukaj miejsca">
+  <ul id="results" hidden></ul>
+</form>
+
+<aside id="panel"></aside>
+
+<div id="layers" role="group" aria-label="Podkład mapy">
+  <label><input type="radio" name="base" value="bdot" checked><span>Mapa</span></label>
+  <label><input type="radio" name="base" value="orto"><span>Zdjęcie lotnicze</span></label>
+  <label class="check"><input type="checkbox" id="shade" checked><span>Cieniowanie</span></label>
+</div>
+
+<div id="busy" role="status" hidden>Rysuję widok…</div>
+<div id="readout" hidden></div>
+<div id="toast" role="status" hidden></div>
+
+<script src="vendor/proj4.js"></script>
+<script src="vendor/ol.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

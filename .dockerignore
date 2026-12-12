@@ -1,0 +1,9 @@
+.venv
+data
+.git
+.claude
+tests
+deploy
+*.pdf
+.env
+**/__pycache__

@@ -1,0 +1,691 @@
+/* global ol, proj4 */
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const num = (v, d = 0) => v.toLocaleString('pl-PL', { maximumFractionDigits: d, minimumFractionDigits: d });
+const size = b => b == null ? 'rozmiar nieznany' : b > 1e9 ? `${num(b / 1e9, 1)} GB` : `${num(Math.max(b / 1e6, 1))} MB`;
+const area = m2 => m2 < 1e6 ? `${num(m2 / 1e4, 1)} ha` : `${num(m2 / 1e6, 2)} km²`;
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const panel = $('#panel');
+
+async function api(path, { body, ...options } = {}) {
+  if (body) Object.assign(options, { method: options.method || 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+  let r;
+  try { r = await fetch('/api/' + path, options); } catch {
+    throw new Error('Program nie odpowiada. Sprawdź, czy serwer działa.');
+  }
+  if (r.status === 204) return null;
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : 'Coś poszło nie tak. Spróbuj ponownie.');
+  return data;
+}
+
+let toastTimer;
+function toast(text) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// ---------- stan ----------
+const state = { config: null, area: null, step: 0 };
+const look = { view: 'lokalny', scale: 30, smooth: 2, contrast: 1, azimuth: 315, altitude: 35, goal: 'waly', opacity: 1, blend: false, gaps: false };
+let drawing = null, cancelDrawing = null;   // czynna interakcja na mapie i to, co robi Escape
+// każdy ekran panelu to osobny krok; zwrócona funkcja mówi, czy nadal jest aktualny
+const enter = () => { close3d(); const s = ++state.step; return () => s === state.step; };
+
+// ---------- mapa ----------
+proj4.defs('EPSG:2180', '+proj=tmerc +lat_0=0 +lon_0=19 +k=0.9993 +x_0=500000 +y_0=-5300000 +ellps=GRS80 +units=m +no_defs');
+ol.proj.proj4.register(proj4);
+const projection = ol.proj.get('EPSG:2180');
+const POLAND = [140000, 100000, 880000, 800000];
+projection.setExtent([100000, -5000, 900000, 850000]);
+
+const GUGIK = 'https://mapy.geoportal.gov.pl/wss/service/';
+const SCALES = [7559538.928571429, 3779769.4642857146, 1889884.7321428573, 944942.3660714286, 472471.1830357143,
+  236235.59151785716, 94494.23660714286, 47247.11830357143, 23623.559151785714, 9449.423660714287,
+  4724.711830357143, 1889.8847321428573, 944.9423660714286];
+// siatki kafli różnią się tylko numeracją poziomów (ortofotomapa ma dwa dodatkowe na początku)
+const tileGrid = firstId => new ol.tilegrid.WMTS({
+  origin: [100000, 850000],
+  tileSize: 512,
+  resolutions: SCALES.map(s => s * .00028),
+  matrixIds: SCALES.map((_, i) => `EPSG:2180:${i + firstId}`),
+});
+const wmts = (path, layer, format, options, firstId = 0) => new ol.layer.Tile({
+  ...options,
+  source: new ol.source.WMTS({
+    url: GUGIK + path, layer, format, style: 'default', matrixSet: 'EPSG:2180', projection, tileGrid: tileGrid(firstId),
+    attributions: 'Mapa i dane: GUGiK, geoportal.gov.pl',
+  }),
+});
+// osobna className = osobny element canvas, dzięki temu przeglądarka może mnożyć warstwy (mix-blend-mode)
+const bdot = wmts('WMTS/guest/wmts/BDOT10k-BDOO', 'BDOT10k', 'image/png', { className: 'ol-layer base' });
+const orto = wmts('PZGIK/ORTO/WMTS/StandardResolution', 'ORTOFOTOMAPA', 'image/jpeg', { className: 'ol-layer ortho', visible: false }, 2);
+const shade = wmts('PZGIK/NMT/GRID1/WMTS/ShadedRelief', 'Cieniowanie', 'image/jpeg', { className: 'ol-layer hillshade' });
+const reliefLayer = new ol.layer.Image({ className: 'ol-layer relief', visible: false });
+const selection = new ol.source.Vector();
+const outline = [
+  new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#fff', width: 5 }) }),
+  new ol.style.Style({ stroke: new ol.style.Stroke({ color: '#c2185b', width: 2.5 }) }),
+];
+const selectionLayer = new ol.layer.Vector({ source: selection, className: 'ol-layer lines', style: outline });
+
+const saved = JSON.parse(localStorage.getItem('position') || 'null');
+const map = new ol.Map({
+  target: 'map',
+  layers: [bdot, orto, shade, reliefLayer, selectionLayer],
+  controls: ol.control.defaults.defaults({ rotate: false }).extend([new ol.control.ScaleLine()]),
+  interactions: ol.interaction.defaults.defaults({ altShiftDragRotate: false, pinchRotate: false }),
+  view: new ol.View({
+    projection, extent: POLAND, constrainOnlyCenter: true, minResolution: .06, maxResolution: 1600,
+    center: saved?.center ?? [460000, 480000], resolution: saved?.resolution ?? 1000,
+  }),
+});
+map.on('moveend', () => {
+  const v = map.getView();
+  localStorage.setItem('position', JSON.stringify({ center: v.getCenter(), resolution: v.getResolution() }));
+});
+// [góra, prawo, dół, lewo] – część mapy zasłonięta przez panel
+const padding = () => innerWidth > 720 ? [70, 60, 50, 390] : [110, 20, innerHeight * .46 + 20, 20];
+const fit = (ring, margin = 0) => {
+  const e = ol.extent.boundingExtent(ring);
+  map.getView().fit(ol.extent.buffer(e, margin * Math.max(ol.extent.getWidth(e), ol.extent.getHeight(e))), { padding: padding(), duration: 500 });
+};
+
+function updateBase() {
+  const base = $('[name=base]:checked').value;
+  bdot.setVisible(base === 'bdot');
+  orto.setVisible(base === 'orto');
+  // gdy rzeźba jest mnożona z mapą, krajowe cieniowanie tylko by przeszkadzało
+  shade.setVisible($('#shade').checked && !(state.area && look.blend));
+}
+$('#layers').addEventListener('change', updateBase);
+
+// ---------- wyszukiwarka ----------
+function parseCoords(text) {
+  const dms = [...text.matchAll(/(\d{1,2})\s*°\s*(\d{1,2})\s*['′’]\s*(\d{1,2}(?:[.,]\d+)?)?/g)];
+  let a, b;
+  if (dms.length === 2) {
+    [a, b] = dms.map(m => +m[1] + m[2] / 60 + (m[3] || '0').replace(',', '.') / 3600);
+  } else {
+    const m = text.trim().match(/^(\d+(?:[.,]\d+)?)\s*°?\s*N?(?:\s*[,;]\s*|\s+)(\d+(?:[.,]\d+)?)\s*°?\s*E?$/i);
+    if (!m) return null;
+    [a, b] = [m[1], m[2]].map(v => +v.replace(',', '.'));
+  }
+  if (a > 48 && a < 56 && b > 13 && b < 25) return ol.proj.fromLonLat([b, a], projection);
+  if (b > 48 && b < 56 && a > 13 && a < 25) return ol.proj.fromLonLat([a, b], projection);
+  return ol.extent.containsXY(POLAND, a, b) ? [a, b] : null;
+}
+function goTo(xy, resolution) {
+  if (space) $('[name=dim][value="2"]').click();
+  $('#results').hidden = true;
+  const [top, right, bottom, left] = padding();
+  const center = [xy[0] - (left - right) / 2 * resolution, xy[1] + (top - bottom) / 2 * resolution];
+  map.getView().animate({ center, resolution, duration: 600 });
+}
+$('#search').addEventListener('submit', async e => {
+  e.preventDefault();
+  const q = $('#q').value.trim(), list = $('#results');
+  if (q.length < 2) return;
+  const xy = parseCoords(q);
+  if (xy) { goTo(xy, 1); return; }
+  list.hidden = false;
+  list.innerHTML = '<p>Szukam…</p>';
+  try {
+    const found = await api('search?q=' + encodeURIComponent(q));
+    list.innerHTML = found.map((f, i) => `<li><button type="button" data-i="${i}">${esc(f.name)}<small>${esc(f.where)}</small></button></li>`).join('')
+      || '<p>Nic nie znaleziono. Sprawdź pisownię albo wpisz współrzędne, np. 50.3800, 20.4800.</p>';
+    $$('button', list).forEach(b => b.addEventListener('click', () => {
+      const f = found[b.dataset.i];
+      goTo([f.x, f.y], 2.5);
+    }));
+    if (found.length === 1) goTo([found[0].x, found[0].y], 2.5);
+  } catch (err) { list.innerHTML = `<p>${esc(err.message)}</p>`; }
+});
+$('#q').addEventListener('input', () => { $('#results').hidden = true; });
+map.on('click', () => { $('#results').hidden = true; });
+
+// ---------- 1. start ----------
+const polygonArea = ring => Math.abs(new ol.geom.Polygon([ring]).getArea());
+
+function leaveArea() {
+  state.area = null;
+  reliefLayer.setVisible(false);
+  reliefLayer.setSource(null);
+  $('#readout').hidden = true;
+  idle();
+  stopDrawing();
+  selection.clear();
+  updateBase();
+  history.replaceState(null, '', location.pathname);
+}
+
+async function showHome() {
+  const current = enter();
+  leaveArea();
+  panel.innerHTML = `<h1>Zobacz ukształtowanie terenu</h1>
+    <p class="muted">Przybliż mapę do interesującego miejsca i zaznacz obszar. Program pobierze pomiary laserowe z Geoportalu i pokaże formy ukryte w terenie.</p>
+    <button class="btn primary" id="start">Zaznacz obszar</button><div id="mine"></div>`;
+  $('#start').addEventListener('click', () => showDraw());
+  try {
+    const items = await api('areas');
+    if (!current() || !items.length) return;
+    const describe = a => a.status === 'ready' ? `${area(polygonArea(a.ring))}, nalot ${a.dataset.years.join(' i ')}`
+      : a.status === 'error' ? 'Nie udało się przeliczyć' : 'W trakcie obliczeń';
+    $('#mine').innerHTML = `<h3>Moje obszary</h3><ul class="list">${items.map((a, i) => `<li>
+      <button data-i="${i}"><strong>${esc(a.name)}</strong><small>${describe(a)}</small></button>
+      <button class="link" data-del="${i}" aria-label="Usuń ${esc(a.name)}">Usuń</button></li>`).join('')}</ul>`;
+    $$('[data-i]', panel).forEach(b => b.addEventListener('click', () => openArea(items[b.dataset.i])));
+    $$('[data-del]', panel).forEach(b => b.addEventListener('click', async () => {
+      const a = items[b.dataset.del];
+      if (!confirm(`Usunąć obszar „${a.name}”? Pobrane pliki LAZ zostaną na dysku.`)) return;
+      try { await api('areas/' + a.id, { method: 'DELETE' }); } catch (e) { toast(e.message); }
+      showHome();
+    }));
+  } catch (e) { if (current()) toast(e.message); }
+}
+
+// ---------- 2. zaznaczanie ----------
+function stopDrawing() {
+  if (drawing) map.removeInteraction(drawing);
+  drawing = cancelDrawing = null;
+  map.getTargetElement().style.cursor = '';
+}
+
+// `target` to istniejący obszar, któremu zmieniamy zasięg
+function showDraw(shape = 'box', target = null) {
+  enter();
+  leaveArea();
+  const back = () => (target ? openArea(target) : showHome());
+  const box = shape === 'box';
+  panel.innerHTML = `<h2>Zaznacz obszar na mapie</h2>
+    <div class="seg"><label><input type="radio" name="shape" value="box" ${box ? 'checked' : ''}><span>Prostokąt</span></label>
+    <label><input type="radio" name="shape" value="poly" ${box ? '' : 'checked'}><span>Wielokąt</span></label></div>
+    <p class="muted">${box ? 'Kliknij jeden róg, a potem przeciwległy.' : 'Klikaj kolejne wierzchołki. Dwuklik kończy.'}</p>
+    <p id="live">&nbsp;</p><button class="link" id="back">Anuluj</button>`;
+  $$('[name=shape]', panel).forEach(r => r.addEventListener('change', () => showDraw(r.value, target)));
+  $('#back').addEventListener('click', back);
+  cancelDrawing = back;
+  drawing = new ol.interaction.Draw({
+    source: selection,
+    type: box ? 'Circle' : 'Polygon',
+    geometryFunction: box ? ol.interaction.Draw.createBox() : undefined,
+    style: [new ol.style.Style({ fill: new ol.style.Fill({ color: 'rgb(194 24 91 / .08)' }) }), ...outline],
+  });
+  map.addInteraction(drawing);
+  map.getTargetElement().style.cursor = 'crosshair';
+  drawing.on('drawstart', e => e.feature.getGeometry().on('change', g => {
+    const live = $('#live');
+    if (live) live.textContent = `Powierzchnia: ${area(Math.abs(g.target.getArea()))}`;
+  }));
+  drawing.on('drawend', e => {
+    const ring = e.feature.getGeometry().getCoordinates()[0];
+    setTimeout(() => { stopDrawing(); showDatasets(ring, target); }, 0);
+  });
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && cancelDrawing) cancelDrawing(); });
+
+// ---------- zmiana zasięgu ----------
+const boxRing = ([w, s, e, n]) => [[w, s], [e, s], [e, n], [w, n], [w, s]];
+const isBox = ring => {
+  const [w, s, e, n] = ol.extent.boundingExtent(ring);
+  return ring.length === 5 && ring.every(([x, y]) => (x === w || x === e) && (y === s || y === n));
+};
+
+/** Przeciąganie boków i rogów prostokąta (ol.interaction.Modify rozjechałoby go w dowolny czworokąt). */
+function boxResizer(feature) {
+  let grip = null;
+  const extent = () => feature.getGeometry().getExtent();
+  const find = ({ pixel, originalEvent }) => {
+    const [w, s, e, n] = extent(), reach = originalEvent.pointerType === 'touch' ? 22 : 11;
+    const [x0, y1] = map.getPixelFromCoordinate([w, s]), [x1, y0] = map.getPixelFromCoordinate([e, n]);
+    const [x, y] = pixel;
+    if (x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach) return null;
+    const near = (v, a, b) => (Math.abs(v - a) > reach && Math.abs(v - b) > reach ? null : Math.abs(v - a) < Math.abs(v - b) ? 0 : 1);
+    const h = near(x, x0, x1), v = near(y, y1, y0);
+    return h === null && v === null ? null : { h, v };
+  };
+  const cursor = g => (!g ? '' : g.h === null ? 'ns-resize' : g.v === null ? 'ew-resize' : g.h === g.v ? 'nesw-resize' : 'nwse-resize');
+  return new ol.interaction.Pointer({
+    handleDownEvent: e => { grip = find(e); return !!grip; },
+    handleDragEvent: e => {
+      const box = extent().slice(), min = 20;      // metry
+      if (grip.h === 0) box[0] = Math.min(e.coordinate[0], box[2] - min);
+      if (grip.h === 1) box[2] = Math.max(e.coordinate[0], box[0] + min);
+      if (grip.v === 0) box[1] = Math.min(e.coordinate[1], box[3] - min);
+      if (grip.v === 1) box[3] = Math.max(e.coordinate[1], box[1] + min);
+      feature.getGeometry().setCoordinates([boxRing(box)]);
+    },
+    handleUpEvent: () => false,
+    handleMoveEvent: e => { map.getTargetElement().style.cursor = cursor(find(e)); },
+  });
+}
+
+function showResize(a) {
+  enter();
+  const box = isBox(a.ring);
+  const feature = selection.getFeatures()[0], shape = feature.getGeometry();
+  feature.setStyle([...outline, new ol.style.Style({
+    image: new ol.style.Circle({ radius: 6, fill: new ol.style.Fill({ color: '#fff' }), stroke: new ol.style.Stroke({ color: '#c2185b', width: 2.5 }) }),
+    geometry: f => {
+      const ring = f.getGeometry().getCoordinates()[0].slice(0, -1);
+      const middles = ring.map((p, i) => { const q = ring[(i + 1) % ring.length]; return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; });
+      return new ol.geom.MultiPoint(box ? [...ring, ...middles] : ring);
+    },
+  })]);
+  panel.innerHTML = `<h2>Zmień zasięg: ${esc(a.name)}</h2>
+    <p class="muted">${box ? 'Przeciągnij bok albo róg ramki.' : 'Przeciągnij wierzchołek albo bok. Alt i kliknięcie usuwa wierzchołek.'} Mapę możesz w tym czasie przesuwać i oddalać.</p>
+    <p id="live" role="status"></p>
+    <button class="btn primary" id="next" disabled>Dalej</button>
+    <div class="row"><button class="link" id="back">Anuluj</button><button class="link" id="redraw">Narysuj od nowa</button></div>`;
+  const before = polygonArea(a.ring);
+  const live = () => {
+    const now = shape.getArea();
+    $('#live').textContent = `Powierzchnia: ${area(now)} (było ${area(before)})`;
+    $('#next').disabled = JSON.stringify(shape.getCoordinates()[0]) === JSON.stringify(a.ring);
+  };
+  live();
+  shape.on('change', live);
+  $('#next').addEventListener('click', () => showDatasets(shape.getCoordinates()[0], a));
+  $('#back').addEventListener('click', () => openArea(a));
+  $('#redraw').addEventListener('click', () => showDraw(box ? 'box' : 'poly', a));
+  drawing = box ? boxResizer(feature) : new ol.interaction.Modify({ features: new ol.Collection([feature]), pixelTolerance: 12 });
+  cancelDrawing = () => openArea(a);
+  map.addInteraction(drawing);
+  fit(a.ring, .35);          // luz wokół ramki, żeby było dokąd ciągnąć
+}
+
+// ---------- 3. wybór danych ----------
+const MONTHS = ['styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec', 'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień'];
+function flown(d) {
+  if (!d.dates.length) return d.years.join(' i ');
+  const [a, b] = d.dates.map(s => `${MONTHS[+s.slice(5, 7) - 1]} ${s.slice(0, 4)}`);
+  return a === b ? a : `${a} – ${b}`;
+}
+const leafless = d => d.dates.length > 0 && d.dates.every(s => [11, 12, 1, 2, 3].includes(+s.slice(5, 7)));
+function pixels(ring, res) {
+  const [w, s, e, n] = ol.extent.boundingExtent(ring), p = 2 * state.config.pad;
+  return (e - w + p) * (n - s + p) / res ** 2;
+}
+
+async function showDatasets(ring, target = null) {
+  const current = enter();
+  leaveArea();
+  selection.addFeature(new ol.Feature(new ol.geom.Polygon([ring])));
+  fit(ring);
+  const head = `<h2>Zaznaczono ${area(polygonArea(ring))}</h2><button class="link" id="again">${target ? 'Anuluj zmianę zasięgu' : 'Zaznacz ponownie'}</button>`;
+  const show = html => {
+    panel.innerHTML = head + html;
+    $('#again').addEventListener('click', () => (target ? openArea(target) : showDraw()));
+  };
+  const fits = r => pixels(ring, r) <= state.config.maxPixels;
+  if (!fits(1)) { show('<div class="note">Ten obszar jest za duży. Zaznacz najwyżej kilkadziesiąt kilometrów kwadratowych.</div>'); return; }
+  show('<p class="muted">Sprawdzam, jakie pomiary są dostępne…</p><progress></progress>');
+  let sets;
+  try { sets = await api('datasets', { body: { ring } }); } catch (e) {
+    if (!current()) return;
+    show(`<div class="note">${esc(e.message)}</div><button class="btn primary" id="retry">Sprawdź ponownie</button>`);
+    $('#retry').addEventListener('click', () => showDatasets(ring, target));
+    return;
+  }
+  if (!current()) return;
+  if (!sets.length) { show('<div class="note">Geoportal nie ma pomiarów laserowych dla tego miejsca.</div>'); return; }
+
+  // przy zmianie zasięgu proponujemy ten sam nalot, żeby wynik był porównywalny
+  if (target) sets.sort((a, b) => (b.id === target.dataset.id) - (a.id === target.dataset.id));
+  const defaultRes = target && fits(target.res) ? target.res : fits(.5) ? .5 : 1;
+  const option = (d, i) => `<label class="option"><input type="radio" name="set" value="${i}" ${i ? '' : 'checked'}><span><strong>${flown(d)}</strong>
+    <small>${num(d.density)} pkt/m², ${d.missing === 0 ? 'już na dysku' : size(d.bytes)}${d.coverage < .995 ? `, pokrywa ${num(d.coverage * 100)}% obszaru` : ''}</small>
+    ${leafless(d) ? '<small>Drzewa bez liści: lepiej widać teren w lesie liściastym</small>' : ''}
+    ${d.mixed ? '<small>Połączone naloty: na ich styku może być mały uskok</small>' : ''}</span></label>`;
+  show(`<h3>Pomiar laserowy</h3>${option(sets[0], 0)}
+    ${sets.length > 1 ? `<details><summary>Inne naloty (${sets.length - 1})</summary>${sets.slice(1).map((d, i) => option(d, i + 1)).join('')}</details>` : ''}
+    <h3><label for="name">Nazwa obszaru</label></h3><input class="text" id="name" maxlength="80" placeholder="np. Stradów, gród">
+    <details><summary>Ustawienia dokładności</summary>
+      <h3>Wielkość oczka</h3><div class="seg">${[.25, .5, 1].map(r => `<label><input type="radio" name="res" value="${r}" ${r === defaultRes ? 'checked' : ''} ${fits(r) ? '' : 'disabled'}><span>${num(r * 100)} cm</span></label>`).join('')}</div>
+      <p class="muted">50 cm pasuje do większości danych. 25 cm ma sens przy ponad 10 punktach na m².</p>
+      <h3><label for="ground">Skąd brać punkty gruntu</label></h3>
+      <select id="ground"><option value="auto">Wybierz automatycznie</option><option value="classes">Z klasyfikacji GUGiK</option><option value="own">Z własnego filtra programu</option></select>
+      <p class="muted">Własny filtr przydaje się, gdy klasyfikacja ścięła stromy wał. Zostawia jednak więcej krzaków.</p>
+    </details><button class="btn primary" id="go"></button>`);
+  const go = $('#go');
+  if (target) { $('#name').value = target.name; $('#ground').value = target.ground; }
+  const chosen = () => sets[$('[name=set]:checked', panel).value];
+  const label = () => { const m = chosen().missing; go.textContent = m === 0 ? (target ? 'Przelicz teren' : 'Pokaż teren') : `Pobierz dane (${size(m)})`; };
+  label();
+  $$('[name=set]', panel).forEach(r => r.addEventListener('change', label));
+  go.addEventListener('click', async () => {
+    go.disabled = true;
+    try {
+      const a = await api(target ? 'areas/' + target.id : 'areas', { method: target ? 'PUT' : 'POST', body: {
+        ring, dataset: chosen().id, res: +$('[name=res]:checked', panel).value, ground: $('#ground').value,
+        name: $('#name').value.trim() || `Obszar ${new Date().toLocaleDateString('pl-PL')}`,
+      } });
+      if (current()) openArea(a);
+    } catch (e) { go.disabled = false; toast(e.message); }
+  });
+}
+
+// ---------- 4. obliczenia ----------
+function openArea(a) {
+  leaveArea();
+  selection.addFeature(new ol.Feature(new ol.geom.Polygon([a.ring])));
+  fit(a.ring);
+  history.replaceState(null, '', '#' + a.id);
+  if (a.status === 'ready') showRelief(a);
+  else if (a.status === 'error') showError(a);
+  else showProgress(a);
+}
+
+function showError(a) {
+  enter();
+  panel.innerHTML = `<h2>${esc(a.name)}</h2><div class="note">${esc(a.error)}</div>
+    <button class="btn primary" id="retry">Spróbuj ponownie</button><button class="link" id="back">Wszystkie obszary</button>`;
+  $('#back').addEventListener('click', showHome);
+  $('#retry').addEventListener('click', async () => {
+    try {
+      const b = await api('areas', { body: { ring: a.ring, dataset: a.dataset.id, res: a.res, ground: a.ground, name: a.name } });
+      await api('areas/' + a.id, { method: 'DELETE' });
+      openArea(b);
+    } catch (e) { toast(e.message); }
+  });
+}
+
+async function showProgress(a) {
+  const current = enter();
+  panel.innerHTML = `<h2>${esc(a.name)}</h2><p id="what" role="status">Przygotowuję…</p><progress id="bar" max="1"></progress><p class="muted" id="detail">&nbsp;</p>
+    <div class="row"><button class="link" id="back">Wszystkie obszary</button><button class="link" id="cancel">${a.previous ? 'Przerwij, zostaw poprzedni zasięg' : 'Przerwij i usuń'}</button></div>`;
+  $('#back').addEventListener('click', showHome);
+  $('#cancel').addEventListener('click', async () => {
+    try { await api(`areas/${a.id}${a.previous ? '/cancel' : ''}`, { method: a.previous ? 'POST' : 'DELETE' }); } catch { /* już usunięty */ }
+    if (!a.previous) showHome();       // w przeciwnym razie pętla niżej sama otworzy poprzedni zasięg
+  });
+  const steps = { queued: 'Czekam na zakończenie poprzednich obliczeń', download: 'Pobieram pomiary z Geoportalu', terrain: 'Tworzę model terenu' };
+  while (current()) {
+    try { a = await api('areas/' + a.id); } catch (e) {
+      if (current()) { toast(e.message); showHome(); }
+      return;
+    }
+    if (!current()) return;
+    if (a.status !== 'processing') { openArea(a); return; }
+    const j = a.job;
+    if (j) {
+      const what = $('#what');
+      if (what.textContent !== steps[j.step]) what.textContent = steps[j.step];
+      if (j.fraction) $('#bar').value = j.fraction; else $('#bar').removeAttribute('value');
+      $('#detail').textContent = j.step === 'download' && j.total ? `${size(j.done)} z ${size(j.total)}`
+        : j.step === 'terrain' ? 'Zwykle trwa to poniżej minuty.' : ' ';
+    }
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+
+// ---------- 5. oglądanie ----------
+let space = null;          // otwarty widok 3D
+let opening3d = 0;
+function close3d() {
+  opening3d++;
+  space?.close();
+  space = null;
+  for (const id of ['#space', '#compass']) $(id).hidden = true;
+  for (const id of ['#map', '#layers']) $(id).hidden = false;
+  idle();
+}
+
+const SIDES = ['północy', 'północnego wschodu', 'wschodu', 'południowego wschodu', 'południa', 'południowego zachodu', 'zachodu', 'północnego zachodu'];
+const query = () => ({
+  view: look.view, scale: look.scale, smooth: look.smooth, contrast: +look.contrast.toFixed(2),
+  azimuth: Math.round(look.azimuth), altitude: Math.round(look.altitude),
+});
+
+async function refreshNow() {
+  const a = state.area;
+  if (!a || !$('#relief-scale')) return;      // panel mógł się w międzyczasie zmienić
+  const q = query();
+  if (space) draw3d(a); else reliefLayer.getSource().updateParams({ ...q, gaps: look.gaps });
+  $$('[data-export]').forEach(x => { x.href = `/api/areas/${a.id}/export?` + new URLSearchParams({ what: x.dataset.export, ...q }); });
+  $('#relief-scale').textContent = `${look.scale} m`;
+  try {
+    const l = await api(`areas/${a.id}/legend?` + new URLSearchParams(q));
+    const el = $('#legend');
+    if (!el || state.area !== a || q.view !== look.view) return;
+    el.hidden = !l;
+    if (l) el.innerHTML = `<i style="background:linear-gradient(90deg,${l.colors.join()})"></i><div><span>${esc(l.min)}</span>${l.mid ? `<span>${esc(l.mid)}</span>` : ''}<span>${esc(l.max)}</span></div>`;
+  } catch (e) { toast(e.message); }
+}
+const refresh = debounce(refreshNow, 140);
+let busyTimer;
+function idle() {
+  clearTimeout(busyTimer);
+  $('#busy').hidden = true;
+}
+function busy() {
+  clearTimeout(busyTimer);
+  busyTimer = setTimeout(() => { $('#busy').hidden = false; }, 350);
+}
+
+const hasLight = () => state.config.views.find(v => v.id === look.view).controls.includes('light');
+const version = a => encodeURIComponent(a.updated || a.created);
+let drawn = {}, drawRun = 0;   // co widok 3D już pokazuje, żeby nie pobierać tego drugi raz
+async function draw3d(a) {
+  const run = ++drawRun, s = space, mesh = `/api/areas/${a.id}/mesh?v=${version(a)}&smooth=${look.smooth}`;
+  const { azimuth, altitude, ...rest } = query();
+  const image = new URLSearchParams({ v: a.updated || a.created, ...rest, ...(hasLight() ? { azimuth, altitude } : {}), gaps: look.gaps }).toString();
+  busy();
+  try {
+    if (drawn.mesh !== mesh) {
+      drawn.mesh = mesh;
+      drawn.height = s.loadMesh(mesh);
+    }
+    const height = await drawn.height;
+    if (s !== space || run !== drawRun) return;        // nowsze wywołanie dokończy
+    if (look.height == null) setHeight(height);
+    if (drawn.image !== image) {
+      drawn.image = image;
+      if (!await s.loadImage((box, w, h) => `/api/areas/${a.id}/image?${image}&BBOX=${box}&WIDTH=${w}&HEIGHT=${h}`)) return;
+    }
+    if (s === space) idle();
+  } catch (e) {
+    if (s !== space || run !== drawRun) return;
+    drawn = {};
+    idle();
+    if (!s.mesh) $('[name=dim][value="2"]').click();   // bez modelu nie ma czego oglądać
+    toast(e.message);
+  }
+}
+function setHeight(v) {
+  look.height = v;
+  $('#height').value = v;
+  $('#height-out').textContent = v === 1 ? 'naturalna' : `× ${num(v, v % 1 ? 1 : 0)}`;
+  space?.exaggerate(v);
+}
+async function open3d() {
+  const run = ++opening3d;
+  busy();
+  try {
+    const { View3D } = await import('./view3d.js');
+    if (run !== opening3d) return false;
+    $('#space').hidden = false;
+    space = new View3D($('#space'), {
+      offset: () => { const [top, right, bottom, left] = padding(); return [(left - right) / 2, (top - bottom) / 2]; },
+      onTurn: deg => { $('#compass svg').style.transform = `rotate(${-deg}deg)`; },
+    });
+  } catch {
+    if (run !== opening3d) return false;
+    close3d();
+    throw new Error('Ta przeglądarka nie może pokazać widoku 3D. Sprawdź, czy ma włączoną akcelerację sprzętową.');
+  }
+  drawn = {};
+  for (const id of ['#map', '#layers', '#readout']) $(id).hidden = true;
+  $('#compass').hidden = false;
+  await refreshNow();
+  return true;
+}
+$('#compass').addEventListener('click', () => space?.reset());
+
+
+function showRelief(a) {
+  enter();
+  state.area = a;
+  look.height = null;      // przewyższenie dobiera się do każdego obszaru osobno
+  const { views, goals } = state.config, gaps = a.stats.gaps;
+  const source = new ol.source.ImageWMS({
+    url: `/api/areas/${a.id}/image`, projection, ratio: 1.1,
+    params: { LAYERS: 'x', VERSION: '1.1.1', v: a.updated || a.created, ...query(), gaps: look.gaps },
+  });
+  source.on('imageloadstart', busy);
+  source.on(['imageloadend', 'imageloaderror'], idle);
+  source.on('imageloaderror', () => toast('Nie udało się narysować widoku. Przesuń mapę, aby spróbować ponownie.'));
+  reliefLayer.setSource(source);
+  reliefLayer.setVisible(true);
+  panel.innerHTML = `<button class="link" id="back">Wszystkie obszary</button><h2>${esc(a.name)}</h2>
+    <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span><button class="link" id="resize">Zmień zasięg</button></div>
+    ${a.notice ? `<div class="note">${esc(a.notice)}</div>` : ''}
+    <div class="seg" role="radiogroup" aria-label="Rodzaj widoku"><label><input type="radio" name="dim" value="2" checked><span>Mapa</span></label><label><input type="radio" name="dim" value="3"><span>Widok 3D</span></label></div>
+    <div data-only="3"><div class="slider"><div class="row"><label for="height">Wysokość terenu</label><output id="height-out"></output></div><input id="height" type="range" min="1" max="8" step="0.5"></div>
+      <div class="row"><span><button class="link" id="tilt">Ukośnie</button> <button class="link" id="above">Z góry</button></span><button class="link" id="photo">Zapisz obraz</button></div>
+      <p class="muted">${matchMedia('(pointer: coarse)').matches ? 'Jeden palec obraca, dwa przesuwają i przybliżają.' : 'Przeciągnij, aby obrócić. Prawy przycisk przesuwa, kółko przybliża.'}</p></div>
+    <h3>Czego szukasz?</h3><div class="chips">${goals.map(g => `<button data-goal="${g.id}">${g.name}</button>`).join('')}</div>
+    <h3><label for="view">Sposób pokazania</label></h3><select id="view">${views.map(v => `<option value="${v.id}">${v.name}</option>`).join('')}</select>
+    <p class="muted" id="about"></p><div class="legend" id="legend" hidden></div>
+    <div class="slider" data-control="scale"><div class="row"><label for="scale">Szerokość szukanych form</label><output id="scale-out"></output></div><input id="scale" type="range" min="4" max="80" step="1"></div>
+    <div class="slider"><div class="row"><label for="smooth">Pomiń drobiazgi węższe niż</label><output id="smooth-out"></output></div><input id="smooth" type="range" min="0" max="12" step="0.5" aria-describedby="smooth-help"><p class="muted" id="smooth-help">Usuwa szum w lesie, bruzdy i miedze.</p></div>
+    <div class="slider" data-control="contrast"><div class="row"><label for="contrast">Siła efektu</label><output id="contrast-out"></output></div><input id="contrast" type="range" min="-1.5" max="1.5" step="0.1"></div>
+    <div class="light" data-control="light">
+      <svg viewBox="-50 -50 100 100" id="sun" tabindex="0" role="slider" aria-label="Kierunek i wysokość światła" aria-valuemin="0" aria-valuemax="360">
+        <circle r="48" fill="#e6ebea"/><circle r="32" fill="none" stroke="#c3cccb"/><circle r="16" fill="none" stroke="#c3cccb"/>
+        <text y="-37" text-anchor="middle" font-size="10" fill="#5a6764">N</text>
+        <path id="ray" stroke="#15616d" stroke-width="2"/><circle id="knob" r="7" fill="#f2b21b" stroke="#fff" stroke-width="2"/></svg>
+      <div><strong>Światło</strong><p class="muted" id="sun-out"></p></div></div>
+    <div class="slider" data-only="2"><div class="row"><label for="fade">Prześwitywanie mapy</label><output id="fade-out"></output></div><input id="fade" type="range" min="0" max="1" step="0.05"></div>
+    <label class="toggle" data-only="2"><input type="checkbox" id="blend"> Nałóż treść mapy na rzeźbę</label>
+    <label class="toggle"><input type="checkbox" id="gaps"> Zaznacz miejsca bez pomiaru gruntu (${num(gaps * 100, gaps < .1 ? 1 : 0)}%)</label>
+    ${gaps > .15 ? '<div class="note">Na sporej części obszaru laser nie dotarł do ziemi. Wysokości są tam oszacowane z otoczenia, więc nie interpretuj drobnych kształtów.</div>' : ''}
+    <details class="exports"><summary>Pobierz GeoTIFF</summary>
+      <a data-export="view" download><strong>Ten widok</strong><small>Obraz z georeferencją, np. do QGIS</small></a>
+      <a data-export="dem" download><strong>Model terenu (NMT)</strong><small>Wysokości w metrach, oczko ${num(a.res * 100)} cm</small></a>
+      <a data-export="relief" download><strong>Relief lokalny</strong><small>Różnice wysokości w metrach, formy do <span id="relief-scale"></span></small></a></details>
+    <details><summary>Informacje o danych</summary><p class="muted">Nalot: ${flown(a.dataset)}, wysokości PL-${a.dataset.system}-NH.<br>
+      Punkty gruntu: ${num(a.stats.ground_points)} (${num(a.stats.ground_density, 1)} na m²), ${a.stats.ground_method === 'own' ? 'własny filtr' : 'klasyfikacja GUGiK'}.<br>Arkusze: ${a.sheets.map(esc).join(', ')}.</p></details>`;
+  $('#back').addEventListener('click', showHome);
+  $('#resize').addEventListener('click', () => showResize(a));
+
+  const sync = () => {
+    const v = views.find(x => x.id === look.view);
+    $$('[data-goal]', panel).forEach(b => b.setAttribute('aria-pressed', b.dataset.goal === look.goal));
+    $('#view').value = look.view;
+    $('#about').textContent = v.about;
+    $$('[data-control]', panel).forEach(el => { el.hidden = !v.controls.includes(el.dataset.control) && !(space && el.dataset.control === 'light'); });
+    $$('[data-only]', panel).forEach(el => { el.hidden = (el.dataset.only === '3') !== !!space; });
+    space?.light(look.azimuth, look.altitude, hasLight());
+    $('#scale').value = look.scale;
+    $('#scale-out').textContent = `${look.scale} m`;
+    $('#smooth').value = look.smooth;
+    $('#smooth-out').textContent = look.smooth ? `${num(look.smooth, look.smooth % 1 ? 1 : 0)} m` : 'pokaż wszystko';
+    $('#contrast').value = Math.log2(look.contrast);
+    $('#contrast-out').textContent = `${num(look.contrast * 100)}%`;
+    $('#fade').value = 1 - look.opacity;
+    $('#fade-out').textContent = `${num((1 - look.opacity) * 100)}%`;
+    $('#blend').checked = look.blend;
+    $('#gaps').checked = look.gaps;
+    const r = (90 - look.altitude) / 85 * 42, t = look.azimuth * Math.PI / 180;
+    const x = r * Math.sin(t), y = -r * Math.cos(t);
+    $('#knob').setAttribute('transform', `translate(${x} ${y})`);
+    $('#ray').setAttribute('d', `M${x} ${y}L0 0`);
+    $('#sun-out').textContent = `Z ${SIDES[Math.round(look.azimuth / 45) % 8]}, ${num(look.altitude)}° nad horyzontem. Przeciągnij słońce.`;
+    $('#sun').setAttribute('aria-valuenow', Math.round(look.azimuth));
+    $('#sun').setAttribute('aria-valuetext', `Azymut ${Math.round(look.azimuth)}°, wysokość ${Math.round(look.altitude)}°`);
+    map.getTargetElement().classList.toggle('blend', look.blend);
+    reliefLayer.setOpacity(look.opacity);
+    updateBase();
+  };
+  const change = (patch, redraw = true) => {
+    Object.assign(look, patch);
+    sync();
+    if (redraw) refresh();
+  };
+  $$('[data-goal]', panel).forEach(b => b.addEventListener('click', () => {
+    const g = goals.find(x => x.id === b.dataset.goal);
+    change({ goal: g.id, view: g.view, scale: g.scale, smooth: g.smooth, contrast: 1 });
+  }));
+  $('#view').addEventListener('change', e => change({ view: e.target.value, goal: null }));
+  $('#scale').addEventListener('input', e => change({ scale: +e.target.value, goal: null }));
+  $('#smooth').addEventListener('input', e => change({ smooth: +e.target.value, goal: null }));
+  $('#contrast').addEventListener('input', e => change({ contrast: 2 ** +e.target.value }));
+  $('#fade').addEventListener('input', e => change({ opacity: 1 - e.target.value }, false));
+  $('#blend').addEventListener('change', e => change({ blend: e.target.checked }, false));
+  $('#gaps').addEventListener('change', e => change({ gaps: e.target.checked }));
+
+  $$('[name=dim]', panel).forEach(x => x.addEventListener('change', async () => {
+    if (x.value === '2') {
+      close3d();
+      sync();
+      refreshNow();
+      return;
+    }
+    try {
+      await open3d();
+    } catch (e) {
+      $('[name=dim][value="2"]', panel).checked = true;
+      toast(e.message);
+    }
+    if (state.area === a) sync();
+  }));
+  $('#height').addEventListener('input', e => setHeight(+e.target.value));
+  $('#tilt').addEventListener('click', () => space?.reset());
+  $('#above').addEventListener('click', () => space?.reset(true));
+  $('#photo').addEventListener('click', async () => {
+    if (!space) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await space.picture());
+    link.download = `${a.name} 3D.png`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  });
+
+  const sun = $('#sun');
+  const aim = e => {
+    const b = sun.getBoundingClientRect();
+    const x = (e.clientX - b.x) / b.width * 100 - 50, y = (e.clientY - b.y) / b.height * 100 - 50;
+    change({
+      azimuth: (Math.atan2(x, -y) * 180 / Math.PI + 360) % 360,
+      altitude: Math.max(5, Math.min(85, 90 - Math.hypot(x, y) / 42 * 85)),
+    });
+  };
+  sun.addEventListener('pointerdown', e => { sun.setPointerCapture(e.pointerId); aim(e); });
+  sun.addEventListener('pointermove', e => { if (sun.hasPointerCapture(e.pointerId)) aim(e); });
+  sun.addEventListener('keydown', e => {
+    const d = { ArrowLeft: [-5, 0], ArrowRight: [5, 0], ArrowUp: [0, 5], ArrowDown: [0, -5] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    change({ azimuth: (look.azimuth + d[0] + 360) % 360, altitude: Math.max(5, Math.min(85, look.altitude + d[1])) });
+  });
+  sync();
+  refreshNow();
+}
+
+// wysokość pod kursorem
+const readout = debounce(async xy => {
+  const a = state.area;
+  if (!a) return;
+  try {
+    const { z } = await api(`areas/${a.id}/elevation?x=${xy[0]}&y=${xy[1]}`);
+    if (state.area !== a || space) return;
+    $('#readout').hidden = z == null;
+    if (z != null) $('#readout').textContent = `${num(z, 2)} m n.p.m.`;
+  } catch { /* tylko podpowiedź, błąd można pominąć */ }
+}, 60);
+map.on('pointermove', e => { if (!e.dragging && state.area) readout(e.coordinate); });
+
+// ---------- uruchomienie ----------
+try {
+  state.config = await api('config');
+  const id = location.hash.slice(1);
+  const a = /^[0-9a-f]{12}$/.test(id) ? await api('areas/' + id).catch(() => null) : null;
+  if (a) openArea(a); else showHome();
+} catch (e) {
+  panel.innerHTML = `<div class="note">${esc(e.message)}</div>`;
+}

@@ -1,0 +1,9 @@
+# Skopiuj do /opt/sophia/proxy/sites/karolina.caddy i wstaw nazwę użytkownika i skrót hasła.
+karolina.giswgorach.pl {
+	encode zstd gzip
+	# program nie ma kont: bez hasła każdy mógłby kasować obszary i zlecać pobieranie gigabajtów
+	basic_auth {
+		WSTAW_NAZWE WSTAW_SKROT_HASLA
+	}
+	reverse_proxy grodzisko:8317
+}

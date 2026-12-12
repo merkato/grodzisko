@@ -1,0 +1,82 @@
+# Grodzisko
+
+Wizualizacja rzeźby terenu pod kątem archeologii. Zaznaczasz obszar na mapie, program pobiera
+pomiary laserowe (LAZ) z Geoportalu, liczy z nich model terenu i pokazuje go na kilka sposobów.
+Wynik można zapisać jako GeoTIFF (EPSG:2180) i otworzyć w QGIS.
+
+## Uruchomienie
+
+**Windows:** dwuklik na `uruchom.bat`. Potrzebny jest Python 3.12.
+
+**Docker:**
+
+```bash
+docker compose up -d --build
+```
+
+Program działa pod adresem http://localhost:8317. Nie ma logowania, więc jest dostępny tylko
+z tego samego komputera.
+
+## Jak to działa
+
+1. **Mapa.** BDOT10k pomnożone przez krajowe cieniowanie, opcjonalnie zdjęcie lotnicze.
+2. **Wybór nalotu.** Skorowidze WFS GUGiK ze wszystkich lat. Pierwszy na liście jest ten, który
+   pokrywa obszar w całości i jest najgęstszy, a przy remisie najnowszy. Danych w układach KRON86
+   i EVRF2007 program nie łączy, bo na styku powstałby sztuczny uskok.
+3. **Model terenu** (`app/dtm.py`). Bierze punkty z klasy „grunt”. Gdy klasyfikacji brakuje, używa
+   własnego filtra morfologicznego. W każdym oczku dopasowuje płaszczyznę do okolicznych punktów,
+   dzięki czemu stoki nie mają ziarnistego szumu. Luki wypełnia gładką powierzchnią i zapamiętuje,
+   gdzie były.
+4. **Wizualizacje** (`app/relief.py`).
+
+| Widok | Metoda |
+|---|---|
+| Relief lokalny | usunięcie trendu + otwartość dodatnia + sky-view factor (zestaw z planlauf/TERRAIN) |
+| Archeologiczny | cieniowanie + nachylenie + otwartość + SVF, na wzór VAT (Kokalj i Somrak 2019) |
+| Dominacja lokalna | local dominance (Hesse 2016) |
+| Trzy światła | cieniowanie z trzech azymutów jako RGB |
+| Cieniowanie, Nachylenie, Wysokości | klasyczne |
+| Widoczność nieba | sky-view factor, 16 kierunków |
+| Krawędzie i korony / Dna i zagłębienia | otwartość dodatnia / ujemna |
+
+Trend w reliefie lokalnym jest liczony odpornie: wysokie formy dostają mniejszą wagę, więc wokół
+wałów nie powstają tak silne fałszywe „fosy” jak przy zwykłym odjęciu wygładzonego modelu.
+
+**Pomiń drobiazgi** wygładza model przed liczeniem widoku: 1-2 m usuwa szum w lesie, około 8 m chowa
+miedze i bruzdy, spod których wychodzą rozorane wały. Zapisany model terenu zostaje bez wygładzenia.
+Cieniowanie na płaskim terenie jest wzmacniane samoczynnie, najwyżej sześciokrotnie.
+
+**Zmień zasięg** w widoku obszaru pozwala przeciągnąć boki ramki i przeliczyć ten sam obszar.
+Poprzedni wynik zostaje, dopóki nowy nie jest gotowy.
+
+**Widok 3D** pokazuje ten sam obraz na modelu terenu. Przewyższenie dobiera się do obszaru i można je
+zmienić suwakiem. Działa w przeglądarce (three.js), serwer wysyła tylko siatkę wysokości.
+
+## Dane na dysku
+
+`data/laz` to pobrane arkusze, `data/areas` to gotowe obszary (kilka MB każdy). Arkusze zajmują razem
+najwyżej 30 GB: gdy brakuje miejsca, znikają najdawniej używane. Gotowych obszarów to nie dotyczy,
+a przy zmianie zasięgu brakujące arkusze pobiorą się ponownie.
+
+| Zmienna | Domyślnie | Znaczenie |
+|---|---|---|
+| `GRODZISKO_DATA` | `data` | miejsce na dane |
+| `GRODZISKO_LAZ_GB` | 30 | łączny limit na pobrane chmury |
+| `GRODZISKO_CACHE_GB` | 1,5 | pamięć na obrazy |
+| `GRODZISKO_MAX_MPX` | 40 | największy obszar w milionach oczek |
+| `GRODZISKO_MAX_MPTS` | 150 | największa liczba punktów obszaru w milionach |
+
+## Serwer
+
+Wdrożenie na OVH opisuje [deploy/README.md](deploy/README.md).
+
+## Rozwój
+
+FastAPI + numba po stronie serwera, OpenLayers bez kroku budowania po stronie przeglądarki.
+
+```bash
+.venv/Scripts/python -m pip install pytest
+.venv/Scripts/python -m pytest
+```
+
+Nowy widok: wpis w `VIEWS` i gałąź w `compose()` w `app/relief.py`. Interfejs pokaże go sam.
