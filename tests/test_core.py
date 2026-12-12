@@ -355,6 +355,10 @@ def test_hidden_area_needs_login_everywhere(tmp_path, monkeypatch):
     assert [(p, r.text[:200]) for p in paths if (r := anyone.get(p)).status_code != 200] == []
     assert guest.patch("/api/areas/" + area_id, json={"hidden": True}).status_code == 403
     assert admin.patch("/api/areas/" + area_id, json={"hidden": True}).json()["name"] == "Skarb"
+    # zmiana nazwy nie odkrywa obszaru, a pusta nazwa nie przechodzi
+    renamed = admin.patch("/api/areas/" + area_id, json={"name": " Szadurczyce "}).json()
+    assert renamed["name"] == "Szadurczyce" and renamed["hidden"] is True
+    assert admin.patch("/api/areas/" + area_id, json={"name": ""}).status_code == 422
     for p in paths:
         hidden, missing = anyone.get(p), anyone.get(p.replace(area_id, "e" * 12))
         assert hidden.status_code == 404 and hidden.json() == missing.json(), p

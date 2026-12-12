@@ -1005,8 +1005,10 @@ function showRelief(a) {
   source.on('imageloaderror', () => toast('Nie udało się narysować widoku. Przesuń mapę, aby spróbować ponownie.'));
   reliefLayer.setSource(source);
   reliefLayer.setVisible(true);
-  panel.innerHTML = `<button class="link" id="back">Wszystkie obszary</button><h2>${esc(a.name)}</h2>
-    <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span>${mayEdit(a) ? '<button class="link" id="resize">Zmień zasięg</button>' : ''}</div>
+  panel.innerHTML = `<button class="link" id="back">Wszystkie obszary</button><h2 id="title">${esc(a.name)}</h2>
+    ${mayEdit(a) ? `<form id="rename" hidden><input class="text" maxlength="80" required aria-label="Nazwa obszaru">
+      <button class="btn">Zapisz nazwę</button><button class="link" type="button">Anuluj</button></form>` : ''}
+    <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span>${mayEdit(a) ? '<span><button class="link" id="renamer">Zmień nazwę</button><button class="link" id="resize">Zmień zasięg</button></span>' : ''}</div>
     ${!state.config.login ? '' : mayEdit(a) ? `<label class="toggle"><input type="checkbox" id="hide" ${a.hidden ? 'checked' : ''}> Ukryty: widzą go tylko zalogowani</label>`
     : a.hidden ? '<p class="muted">Ukryty: widzą go tylko zalogowani</p>' : ''}
     ${a.notice ? `<div class="note">${esc(a.notice)}</div>` : ''}
@@ -1039,6 +1041,29 @@ function showRelief(a) {
       Punkty gruntu: ${num(a.stats.ground_points)} (${num(a.stats.ground_density, 1)} na m²), ${a.stats.ground_method === 'own' ? 'własny filtr' : 'klasyfikacja GUGiK'}.<br>Arkusze: ${a.sheets.map(esc).join(', ')}.</p></details>`;
   $('#back').addEventListener('click', showHome);
   $('#resize')?.addEventListener('click', () => showResize(a));
+  const rename = $('#rename'), field = rename?.querySelector('input');
+  const renaming = on => {
+    rename.hidden = !on;
+    $('#title').hidden = on;
+    $('#renamer').hidden = on;
+    if (on) { field.value = a.name; field.select(); } else $('#renamer').focus();
+  };
+  $('#renamer')?.addEventListener('click', () => renaming(true));
+  rename?.querySelector('.link').addEventListener('click', () => renaming(false));
+  rename?.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); renaming(false); } });
+  rename?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const name = field.value.trim(), button = rename.querySelector('.btn');
+    if (!name || name === a.name) { renaming(false); return; }
+    button.disabled = true;
+    try {
+      a.name = (await api('areas/' + a.id, { method: 'PATCH', body: { name } })).name;
+      $('#title').textContent = a.name;
+      renaming(false);
+      toast('Zmieniono nazwę.');
+    } catch (err) { toast(err.message); }
+    button.disabled = false;
+  });
   $('#hide')?.addEventListener('change', async e => {
     const box = e.target, hidden = box.checked;
     box.disabled = true;
