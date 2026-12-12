@@ -54,7 +54,7 @@ zmienić suwakiem. Działa w przeglądarce (three.js), serwer wysyła tylko siat
 
 **Przekrój** rysuje wysokości wzdłuż linii wskazanej na obszarze. Liczy je z zapisanego modelu, bez wygładzania
 z „Pomiń drobiazgi”. Przeciągnięcie po wykresie mierzy odcinek: długość, różnicę wysokości i spadek. Wykres
-można zapisać jako obraz, tabelę CSV albo dodać do zgłoszenia. Linia przerywana to miejsca bez pomiaru gruntu.
+można zapisać jako obraz, tabelę CSV albo dodać do zgłoszenia. Linię widać też na modelu 3D. Linia przerywana to miejsca bez pomiaru gruntu.
 
 **Działka** po kliknięciu mapy podaje numer z ULDK oraz zabytki w pobliżu:
 

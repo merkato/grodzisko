@@ -3,7 +3,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const MAX_SHOTS = 8;
-const FORMS = ['gród lub grodzisko', 'kurhan albo grupa kurhanów', 'wały, fosy lub inne umocnienia', 'okopy albo fort', 'ślady osady lub zabudowy', 'inna forma'];
+const FORMS = ['grodzisko', 'kurhan albo grupa kurhanów', 'wały, fosy lub inne umocnienia', 'okopy albo fort', 'ślady osady lub zabudowy', 'inna forma'];
 
 let offices;
 const loadOffices = () => (offices ??= fetch('offices.json').then(r => (r.ok ? r.json() : Promise.reject(new Error(r.status)))).catch(() => { offices = null; return null; }));
@@ -48,8 +48,8 @@ export function letter(v, places, shots) {
   };
 }
 
-/** `shoot()` robi zrzut obecnego widoku, `pick()` włącza wskazywanie działki, `changed()` odświeża przyciski poza oknem. */
-export function createReport({ toast, shoot, pick, changed }) {
+/** `views()` podaje, co można teraz dodać: `[{ label, make }]`, pierwszy jest zrzut mapy albo 3D, `pick()` włącza wskazywanie działki, `changed()` odświeża przyciski poza oknem. */
+export function createReport({ toast, views, pick, changed }) {
   const dialog = document.createElement('dialog');
   const places = [], shots = [];
   let text = null;
@@ -59,7 +59,7 @@ export function createReport({ toast, shoot, pick, changed }) {
   <form id="report-form">
     <p class="muted">Program przygotuje tekst i zdjęcia, a wiadomość wyślesz z własnej poczty. Dane z formularza zostają w tej przeglądarce.</p>
     <fieldset><legend>Co zgłaszasz?</legend>
-      <label class="option"><input type="radio" name="kind" value="site" checked><span>Ślad w terenie<small>Gród, kurhan, okop lub inna forma widoczna na modelu albo na miejscu</small></span></label>
+      <label class="option"><input type="radio" name="kind" value="site" checked><span>Ślad w terenie<small>Grodzisko, kurhan, okop lub inna forma widoczna na modelu albo na miejscu</small></span></label>
       <label class="option"><input type="radio" name="kind" value="item"><span>Znaleziony przedmiot<small>Przypadkowe znalezisko, np. ceramika albo metal. Prawo nakazuje zgłosić je niezwłocznie.</small></span></label>
     </fieldset>
     <fieldset><legend>Miejsce</legend><div id="report-places"></div></fieldset>
@@ -116,12 +116,13 @@ export function createReport({ toast, shoot, pick, changed }) {
     $$('[data-drop]', box).forEach(b => b.addEventListener('click', () => { places.splice(+b.dataset.drop, 1); drawPlaces(); changed(); }));
   }
   function drawShots(busy = false) {
-    const box = $('#report-shots', form);
+    const box = $('#report-shots', form), now = views();
     box.innerHTML = `${shots.length ? `<ul class="shots">${shots.map((s, i) => `<li><a href="${s.url}" target="_blank" rel="noopener"><img src="${s.url}" alt="${esc(s.title)}"></a>
         <div class="row"><small>${esc(s.title)}</small><button class="link" type="button" data-drop="${i}" aria-label="Usuń zdjęcie: ${esc(s.title)}">Usuń</button></div></li>`).join('')}</ul>` : ''}
-      <button class="btn" type="button" id="report-shoot" ${busy || shots.length >= MAX_SHOTS ? 'disabled' : ''}>${busy ? 'Zapisuję widok…' : 'Dodaj obecny widok'}</button>
-      <p class="muted">Zapisuje mapę albo model 3D, które masz teraz pod tym oknem, z podziałką. Aby dodać inne ujęcie, zamknij okno, ustaw widok i otwórz zgłoszenie ponownie. Wypełnione pola nie znikną. Własne zdjęcia dołącz wprost do wiadomości.</p>`;
-    $('#report-shoot', box).addEventListener('click', () => addShot());
+      <div class="chooser">${busy ? '<button class="btn" type="button" disabled>Zapisuję…</button>'
+        : now.map((v, i) => `<button class="btn" type="button" data-view="${i}" ${shots.length >= MAX_SHOTS ? 'disabled' : ''}>${v.label}</button>`).join('')}</div>
+      <p class="muted">Zapisuje to, co masz teraz pod tym oknem, z podziałką. Aby dodać inne ujęcie, model 3D albo przekrój, zamknij okno, ustaw widok i otwórz zgłoszenie ponownie. Wypełnione pola nie znikną. Własne zdjęcia dołącz wprost do wiadomości.</p>`;
+    $$('[data-view]', box).forEach(b => b.addEventListener('click', () => addShot(now[b.dataset.view].make)));
     $$('[data-drop]', box).forEach(b => b.addEventListener('click', () => {
       URL.revokeObjectURL(shots.splice(+b.dataset.drop, 1)[0].url);
       drawShots();
@@ -129,7 +130,7 @@ export function createReport({ toast, shoot, pick, changed }) {
     }));
   }
   let shooting = false;
-  async function addShot(make = shoot) {
+  async function addShot(make = views()[0].make) {
     if (shooting || shots.length >= MAX_SHOTS) return;
     shooting = true;
     drawShots(true);
@@ -158,7 +159,7 @@ export function createReport({ toast, shoot, pick, changed }) {
       <h3>Temat</h3><div class="row"><span>${esc(text.subject)}</span><button class="link" type="button" data-copy="subject">Kopiuj</button></div>
       <h3><label for="report-body">Treść</label></h3><textarea id="report-body" rows="14"></textarea>
       <h3>Załączniki</h3>${shots.length ? `<p class="muted">${shots.map((_, i) => fileName(i)).join(', ')} (razem ${total.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} MB)</p>
-        <button class="btn" type="button" id="report-save">Pobierz zdjęcia</button>` : '<p class="muted">Bez zdjęć. Możesz wrócić do formularza i dodać widok mapy lub 3D.</p>'}
+        <button class="btn" type="button" id="report-save">Pobierz zdjęcia</button>` : '<p class="muted">Bez zdjęć. Możesz wrócić do formularza i dodać mapę, model 3D albo przekrój.</p>'}
       <button class="btn primary" type="button" id="report-mail">Skopiuj treść i otwórz pocztę</button>
       <p class="muted">Otworzy się nowa wiadomość z adresem i tematem. Wklej treść${shots.length ? ', dołącz pobrane zdjęcia' : ''} i wyślij.</p>`;
     const body = $('#report-body', ready);

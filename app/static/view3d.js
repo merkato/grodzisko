@@ -6,6 +6,50 @@ const EMPTY = 65535;                  // oczko poza obszarem
 const small = innerWidth <= 720;      // telefon: rzadsza siatka i mniejsza tekstura
 const rad = Math.PI / 180;
 
+/** Linia o stałej grubości w pikselach; WebGL sam rysuje tylko kreski grubości 1. */
+const strip = (color, width, size) => new THREE.ShaderMaterial({
+  uniforms: { size, width: { value: width }, color: { value: new THREE.Vector3(...color) } },
+  vertexShader: `attribute vec3 before, after; attribute float side; uniform vec2 size; uniform float width;
+    // lekkie przysunięcie do kamery nie zmienia miejsca na ekranie, a linia nie tonie w terenie
+    vec4 clip(vec3 p) { vec4 v = modelViewMatrix * vec4(p, 1.); v.xyz *= .995; return projectionMatrix * v; }
+    void main() {
+      vec4 a = clip(before), b = clip(after), c = clip(position);
+      vec2 d = normalize((b.xy / b.w - a.xy / a.w) * size + 1e-6);
+      c.xy += vec2(-d.y, d.x) * side * width / size * c.w;
+      gl_Position = c;
+    }`,
+  fragmentShader: 'uniform vec3 color; void main() { gl_FragColor = vec4(color, 1.); }',
+  side: THREE.DoubleSide, transparent: true, depthWrite: false,
+});
+/** Znak zawsze zwrócony do patrzącego: litera albo kropka. `px` to bok w pikselach. */
+function sign(px, lift, paint) {
+  const canvas = document.createElement('canvas'), c = canvas.getContext('2d');
+  canvas.width = canvas.height = 64;
+  c.translate(32, 32);
+  paint(c);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map, sizeAttenuation: false, depthTest: false }));
+  s.center.set(.5, .5 - lift);
+  s.renderOrder = 3;
+  s.px = px;
+  return s;
+}
+const dot = c => {
+  c.beginPath();
+  c.arc(0, 0, 24, 0, 7);
+  c.fillStyle = '#5b2bd9';
+  c.strokeStyle = '#fff';
+  c.lineWidth = 9;
+  c.fill();
+  c.stroke();
+};
+const letter = text => c => {
+  Object.assign(c, { font: '700 44px "Segoe UI", system-ui, sans-serif', textAlign: 'center', textBaseline: 'middle', lineWidth: 12, lineJoin: 'round', strokeStyle: '#fff', fillStyle: '#17211f' });
+  c.strokeText(text, 0, 0);
+  c.fillText(text, 0, 0);
+};
+
 export class View3D {
   /** `onTurn(stopnie)` mówi, w którą stronę patrzy kamera (0 = na północ). */
   constructor(host, { offset, onTurn }) {
@@ -14,6 +58,7 @@ export class View3D {
     this.onTurn = onTurn;
     this.height = 1;
     this.meshRun = this.imageRun = 0;
+    this.size = { value: new THREE.Vector2(1, 1) };
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setClearColor(0xdfe6e6);
@@ -53,6 +98,9 @@ export class View3D {
   }
 
   render() {
+    const unit = 2 * Math.tan(this.camera.fov / 2 * rad) / this.host.clientHeight;
+    this.marks?.forEach(s => s.scale.setScalar(s.px * unit));
+    this.size.value.set(this.host.clientWidth, this.host.clientHeight);
     this.renderer.render(this.scene, this.camera);
     this.onTurn(this.turn());
   }
@@ -226,6 +274,69 @@ export class View3D {
     return ((q[0] * (1 - u) + q[1] * u) * (1 - v) + (q[2] * (1 - u) + q[3] * u) * v) / 65534 * range;
   }
 
+  /** Punkt mapy (EPSG:2180) na powierzchni modelu albo null poza obszarem. */
+  onModel([x, y]) {
+    const { west, north, cols, rows, step } = this.info, at = new THREE.Vector3(x - west - cols * step / 2, y - north + rows * step / 2, 0);
+    const z = this.ground(at.x, at.y);
+    return z == null ? null : at.setZ(z);
+  }
+
+  /** Linia przekroju położona na terenie; `line` to dwa punkty w EPSG:2180, null ją usuwa. */
+  cut(line) {
+    if (!this.mesh) return;
+    this.dropCut();
+    if (line) {
+      const [a, b] = line, length = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.min(2000, Math.max(2, Math.ceil(length / this.info.step)));
+      const points = Array.from({ length: n + 1 }, (_, i) => this.onModel([a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n]));
+      const at = [], before = [], after = [], side = [], index = [];
+      points.forEach((p, i) => {
+        const here = p ?? new THREE.Vector3();
+        for (const s of [-1, 1]) {
+          at.push(...here);
+          before.push(...(points[i - 1] ?? here));
+          after.push(...(points[i + 1] ?? here));
+          side.push(s);
+        }
+        if (p && points[i + 1]) index.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 2, 2 * i + 1, 2 * i + 3);
+      });
+      const g = new THREE.BufferGeometry();
+      for (const [name, data, per] of [['position', at, 3], ['before', before, 3], ['after', after, 3], ['side', side, 1]]) g.setAttribute(name, new THREE.Float32BufferAttribute(data, per));
+      g.setIndex(index);
+      this.strips = [[[1, 1, 1], 6], [[91 / 255, 43 / 255, 217 / 255], 3]].map(([color, width], i) => {
+        const m = new THREE.Mesh(g, strip(color, width, this.size));
+        m.renderOrder = i + 1;
+        m.frustumCulled = false;
+        return m;
+      });
+      const ends = [points.find(Boolean), points.findLast(Boolean)];
+      this.marks = ends[0] ? ends.flatMap((p, i) => [sign(14, 0, dot), sign(26, .8, letter('AB'[i]))].map(s => { s.position.copy(p); return s; })) : [];
+      this.pointer = sign(16, 0, dot);
+      this.pointer.visible = false;
+      this.marks.push(this.pointer);
+      this.model.add(...this.strips, ...this.marks);
+    }
+    this.draw();
+  }
+
+  /** Miejsce wskazane na wykresie przekroju. */
+  spot(xy) {
+    if (!this.pointer) return;
+    const p = xy && this.onModel(xy);
+    this.pointer.visible = !!p;
+    if (p) this.pointer.position.copy(p);
+    this.draw();
+  }
+
+  dropCut() {
+    this.strips?.[0].geometry.dispose();
+    for (const o of [...(this.strips ?? []), ...(this.marks ?? [])]) {
+      o.material.map?.dispose();
+      o.material.dispose();
+      this.model.remove(o);
+    }
+    this.strips = this.marks = this.pointer = null;
+  }
+
   /** Odcinek o okrągłej długości, poziomy na ekranie i położony na terenie, możliwie blisko dołu kadru. W pikselach. */
   ruler({ left, width, height }, round) {
     const { clientWidth: w, clientHeight: h } = this.host, ray = new THREE.Raycaster();
@@ -253,6 +364,7 @@ export class View3D {
     this.frame = 1;                   // po zamknięciu nic już nie rysuje
     this.watcher.disconnect();
     this.controls.dispose();
+    this.dropCut();
     this.mesh?.geometry.dispose();
     this.wall?.geometry.dispose();
     this.mesh?.material.map?.dispose();

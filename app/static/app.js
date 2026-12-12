@@ -84,13 +84,15 @@ const selectionLayer = new ol.layer.Vector({ source: selection, className: 'ol-l
 
 const nearby = new ol.source.Vector();       // zabytki znalezione przy sprawdzaniu działki
 const nearbyLayer = new ol.layer.Vector({ source: nearby, className: 'ol-layer lines', style: f => monumentStyle(f) });
+const cuts = new ol.source.Vector();         // linia przekroju
+const cutLayer = new ol.layer.Vector({ source: cuts, className: 'ol-layer lines' });
 const marks = new ol.source.Vector();        // pomiary i obrys działki
 const marksLayer = new ol.layer.Vector({ source: marks, className: 'ol-layer lines', style: f => markStyle(f) });
 
 const saved = JSON.parse(localStorage.getItem('position') || 'null');
 const map = new ol.Map({
   target: 'map',
-  layers: [bdot, orto, shade, reliefLayer, ...heritage.layers, selectionLayer, nearbyLayer, marksLayer],
+  layers: [bdot, orto, shade, reliefLayer, ...heritage.layers, selectionLayer, nearbyLayer, cutLayer, marksLayer],
   controls: ol.control.defaults.defaults({ rotate: false }).extend([new ol.control.ScaleLine({ bar: true, steps: 2, minWidth: 110 })]),
   interactions: ol.interaction.defaults.defaults({ altShiftDragRotate: false, pinchRotate: false }),
   view: new ol.View({
@@ -206,11 +208,12 @@ function setTool(next) {
   if (measuring) map.removeInteraction(measuring);
   measuring = null;
   dropParcel();
-  dropProfile();
+  if (next === 'profile') dropProfile();     // nowy przekrój zastępuje poprzedni
   // pomiary zostają przy przejściu między długością a powierzchnią, obrys działki nie
   if (!['length', 'area'].includes(next) || !['length', 'area'].includes(tool)) marks.clear();
   tool = next;
   $$('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === tool));
+  cutEnds?.setActive(!tool);
   $('#card').hidden = !tool;
   map.getTargetElement().style.cursor = tool ? 'crosshair' : '';
   if (tool === 'parcel') card('<p class="muted" style="margin:0">Kliknij miejsce na mapie, aby sprawdzić numer działki.</p>');
@@ -219,6 +222,7 @@ function setTool(next) {
 }
 function hideTools() {
   setTool(null);
+  dropProfile();
   $('#tools').hidden = true;
 }
 /** Treść okienka narzędzia. */
@@ -338,7 +342,7 @@ function showNearby(parcel, xy, run, place) {
     const list = sites => `<ul class="near">${sites.map(s => `<li>${link(s.id, 'ewidencja-zabytkow', s.name)}<small>${esc(about(s))}</small></li>`).join('')}</ul>`;
     const forms = r.sites.filter(s => s.form), rest = r.sites.filter(s => !s.form);
     put('#recorded', `<p class="muted">Arkusz AZP ${r.sheets.map(esc).join(', ')}: ${count(r.sites.length, 'stanowisko', 'stanowiska', 'stanowisk')}. Ewidencja nie podaje położenia, mogą leżeć kilka kilometrów stąd.</p>
-      ${forms.length ? `<h4>Grody, kurhany, fortyfikacje</h4>${list(forms)}` : ''}
+      ${forms.length ? `<h4>Grodziska, kurhany, fortyfikacje</h4>${list(forms)}` : ''}
       ${rest.length ? `<details><summary>${forms.length ? 'Pozostałe' : 'Pokaż listę'} (${num(rest.length)})</summary>${list(rest)}</details>` : ''}
       <p class="muted">Stan na ${esc(r.date.split('-').reverse().join('.'))}. Brak wpisu nie oznacza, że miejsce jest nieznane.</p>`);
   }).catch(() => put('#recorded', '<p class="muted">Nie udało się sprawdzić ewidencji. Spróbuj za chwilę.</p>'));
@@ -347,7 +351,7 @@ $$('[data-tool]').forEach(b => b.addEventListener('click', () => setTool(b.datas
 map.on('singleclick', e => { if (tool === 'parcel') showParcel(e.coordinate); });
 // ---------- przekrój ----------
 let cut = null;            // { data, feature, cursor, range, spot } otwartego przekroju
-let cutRun = 0;
+let cutRun = 0, cutEnds = null;
 function profileStyle(f) {
   const g = f.getGeometry();
   const lines = markStyle(f, false).slice(0, 2);
@@ -364,23 +368,27 @@ function profileStyle(f) {
 function dropProfile() {
   cut = null;
   cutRun++;
+  if (cutEnds) map.removeInteraction(cutEnds);
+  cutEnds = null;
+  cuts.clear();
   $('#profile').hidden = true;
   document.body.classList.remove('profiled');
+  space?.cut(null);
+  space?.resize();
 }
 function drawProfile() {
   card('<p class="muted" style="margin:0">Kliknij na obszarze początek, a potem koniec przekroju.</p>');
-  measuring = new ol.interaction.Draw({ source: marks, type: 'LineString', maxPoints: 2, style: profileStyle });
+  measuring = new ol.interaction.Draw({ source: cuts, type: 'LineString', maxPoints: 2, style: profileStyle });
   measuring.on('drawend', e => {
     const draw = measuring;
     // usunięcie narzędzia w trakcie jego zdarzenia zgubiłoby linię
     setTimeout(() => {
       if (measuring !== draw) return;
-      map.removeInteraction(draw);
-      const ends = new ol.interaction.Modify({ features: new ol.Collection([e.feature]), insertVertexCondition: ol.events.condition.never,
+      setTool(null);
+      cutEnds = new ol.interaction.Modify({ features: new ol.Collection([e.feature]), insertVertexCondition: ol.events.condition.never,
         deleteCondition: ol.events.condition.never, pixelTolerance: 14, style: [] });
-      ends.on('modifyend', () => loadProfile(e.feature));
-      map.addInteraction(measuring = ends);
-      map.getTargetElement().style.cursor = '';
+      cutEnds.on('modifyend', () => loadProfile(e.feature));
+      map.addInteraction(cutEnds);
       loadProfile(e.feature);
     }, 0);
   });
@@ -403,12 +411,12 @@ async function loadProfile(feature) {
   const spot = cut?.spot ?? new ol.Feature();
   spot.setGeometry(undefined);
   spot.setStyle(f => profileStyle(f));
-  if (!cut) marks.addFeature(spot);
+  if (!cut) cuts.addFeature(spot);
   cut = { data, feature, spot, cursor: null, range: null };
-  $('#card').hidden = true;
   $('#profile').hidden = false;
   $('#profile-title').textContent = `Przekrój A–B, ${metres(data.length)}`;
   $('#profile-about').textContent = `Najniżej ${num(data.low, 2)}, najwyżej ${num(data.high, 2)} m n.p.m., różnica ${num(data.high - data.low, 2)} m.${data.gaps.size ? ' Linia przerywana: brak pomiaru gruntu, wysokość oszacowana.' : ''}`;
+  space?.cut(data.line);
   drawChart();
   document.body.classList.add('profiled');
   document.body.style.setProperty('--profile', `${$('#profile').offsetHeight}px`);
@@ -426,7 +434,9 @@ function drawChart() {
   const c = canvas.getContext('2d'), { data, cursor, range, spot } = cut;
   c.scale(ratio, ratio);
   section.draw(c, data, w, h, { cursor, range });
-  spot.setGeometry(cursor == null ? undefined : new ol.geom.Point(section.place(data, cursor)));
+  const pointed = cursor == null ? null : section.place(data, cursor);
+  spot.setGeometry(pointed ? new ol.geom.Point(pointed) : undefined);
+  space?.spot(pointed);
   $('#chart').setAttribute('aria-label', `Wykres wysokości. ${$('#profile-about').textContent}`);
   $('#profile-read').textContent = rangeText() ?? (cursor == null ? `Wysokości ${times(data, w, h)}. Przeciągnij po wykresie, aby zmierzyć odcinek.`
     : `${num(cursor * data.step, 1)} m od A: ${data.z[cursor] == null ? 'poza obszarem' : `${num(data.z[cursor], 2)} m n.p.m.${data.gaps.has(cursor) ? ' (oszacowana)' : ''}`}`);
@@ -482,7 +492,9 @@ function save(blob, name) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
-$('#profile-close').addEventListener('click', () => setTool(null));
+$('#profile-close').addEventListener('click', dropProfile);
+// na telefonie wykres zasłania panel z przełącznikiem widoku
+$('#profile-3d').addEventListener('click', () => $(`[name=dim][value="${space ? 2 : 3}"]`).click());
 $('#profile-save').addEventListener('click', async () => {
   try { save((await profilePicture()).blob, `${state.area.name} przekrój.jpg`); } catch (e) { toast(e.message); }
 });
@@ -490,7 +502,8 @@ $('#profile-csv').addEventListener('click', () => save(section.csv(cut.data), `$
 $('#profile-tell').addEventListener('click', () => { report.show(); report.addShot(profilePicture); });
 
 addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !tool || space || report.open) return;
+  if (e.key !== 'Escape' || space || report.open) return;
+  if (!tool) { if (cut) dropProfile(); return; }
   if (measuring && $('#undo')?.hidden === false) measuring.abortDrawing(); else setTool(null);
 });
 
@@ -499,21 +512,25 @@ const BASES = { bdot: 'Mapa topograficzna', orto: 'Zdjęcie lotnicze' };
 /** Zrzut tego, co widać obok panelu: mapy albo modelu 3D. */
 async function shoot() {
   const a = state.area, wide = innerWidth > 720, hidden = { left: wide ? 372 : 0, bottom: wide ? 0 : Math.round(innerHeight * .46) };
+  const chart = $('#profile').getBoundingClientRect();
+  if (chart.height) hidden.bottom = Math.max(hidden.bottom, Math.round(innerHeight - chart.top));   // wykres też zasłania widok
   const view = a && state.config.views.find(v => v.id === look.view).name, today = new Date().toLocaleDateString('pl-PL');
   const at = ([x, y]) => { const [lon, lat] = ol.proj.toLonLat([x, y], projection); return `${lat.toFixed(5)} N, ${lon.toFixed(5)} E`; };
   if (space) {
-    const title = `${a.name}: ${view}, model 3D`;
+    const title = `${a.name}: ${view}, model 3D${cut ? ' z linią przekroju A–B' : ''}`;
     return { space: true, title, blob: await spaceShot(space, hidden, [`${title}${look.height === 1 ? '' : `, wysokości × ${num(look.height, look.height % 1 ? 1 : 0)}`}`,
       `Środek obszaru: ${at(ol.extent.getCenter(ol.extent.boundingExtent(a.ring)))}. Nalot ${a.dataset.years.join(' i ')}, dane GUGiK. Wykonano ${today}.`]) };
   }
   const base = $('[name=base]:checked').value;
-  const title = a ? `${a.name}: ${view}, mapa` : `${BASES[base]}${$('#shade').checked ? ' z rzeźbą terenu' : ''}`;
+  const title = a ? `${a.name}: ${view}, mapa${cut ? ' z linią przekroju A–B' : ''}` : `${BASES[base]}${$('#shade').checked ? ' z rzeźbą terenu' : ''}`;
   const centre = map.getCoordinateFromPixel([(innerWidth + hidden.left) / 2, (innerHeight - hidden.bottom) / 2]);
   return { space: false, title, blob: await mapShot(map, hidden, [title,
     `Środek: ${at(centre)}. ${a ? `Nalot ${a.dataset.years.join(' i ')}, dane` : 'Dane'} GUGiK${$('#heritage').checked || nearby.getFeatures().length ? ', zabytki NID' : ''}. Wykonano ${today}.`]) };
 }
 const report = createReport({
-  toast, shoot,
+  toast,
+  views: () => [{ label: space ? 'Dodaj model 3D' : 'Dodaj mapę', make: shoot },
+    ...(cut ? [{ label: 'Dodaj wykres przekroju', make: profilePicture }] : [])],
   pick() {
     if (space) $('[name=dim][value="2"]').click();
     if (tool !== 'parcel') setTool('parcel');
@@ -527,6 +544,7 @@ const polygonArea = ring => Math.abs(new ol.geom.Polygon([ring]).getArea());
 
 function leaveArea() {
   if (tool === 'profile') setTool(null);
+  dropProfile();
   $('[data-tool=profile]').hidden = true;
   state.area = null;
   reliefLayer.setVisible(false);
@@ -546,7 +564,7 @@ async function showHome() {
   panel.innerHTML = `<h1>Zobacz ukształtowanie terenu</h1>
     ${role ? `<p class="muted">Przybliż mapę do interesującego miejsca i zaznacz obszar. Program pobierze pomiary laserowe z Geoportalu i pokaże formy ukryte w terenie.</p>
     <button class="btn primary" id="start">Zaznacz obszar</button>`
-    : '<p class="muted">Grody, wały i kurhany widoczne w pomiarach laserowych Geoportalu. Wybierz obszar, aby go obejrzeć na mapie albo w 3D.</p>'}
+    : '<p class="muted">Grodziska, wały i kurhany widoczne w pomiarach laserowych Geoportalu. Wybierz obszar, aby go obejrzeć na mapie albo w 3D.</p>'}
     <div id="mine"></div>
     ${!login ? '' : `<div class="row account">${role ? `<span class="muted">${role === 'admin' ? 'Administrator' : 'Gość'}</span>
       <span>${role === 'admin' ? '<button class="link" id="guest">Hasło gościa</button> ' : ''}<button class="link" id="logout">Wyloguj</button></span>`
@@ -781,7 +799,7 @@ async function showDatasets(ring, target = null) {
     ${d.mixed ? '<small>Połączone naloty: na ich styku może być mały uskok</small>' : ''}</span></label>`;
   show(`<h3>Pomiar laserowy</h3>${option(sets[0], 0)}
     ${sets.length > 1 ? `<details><summary>Inne naloty (${sets.length - 1})</summary>${sets.slice(1).map((d, i) => option(d, i + 1)).join('')}</details>` : ''}
-    <h3><label for="name">Nazwa obszaru</label></h3><input class="text" id="name" maxlength="80" placeholder="np. Stradów, gród">
+    <h3><label for="name">Nazwa obszaru</label></h3><input class="text" id="name" maxlength="80" placeholder="np. Stradów, grodzisko">
     ${state.config.login && !target ? '<label class="toggle"><input type="checkbox" id="hide"> Ukryj: zobaczą go tylko zalogowani</label>' : ''}
     <details><summary>Ustawienia dokładności</summary>
       <h3>Wielkość oczka</h3><div class="seg">${[.25, .5, 1].map(r => `<label><input type="radio" name="res" value="${r}" ${r === defaultRes ? 'checked' : ''} ${fits(r) ? '' : 'disabled'}><span>${num(r * 100)} cm</span></label>`).join('')}</div>
@@ -871,6 +889,7 @@ function close3d() {
   space = null;
   for (const id of ['#space', '#compass']) $(id).hidden = true;
   for (const id of ['#map', '#layers', '#tools']) $(id).hidden = false;
+  $('#profile-3d').textContent = 'Pokaż w 3D';
   idle();
 }
 
@@ -922,6 +941,7 @@ async function draw3d(a) {
     const height = await drawn.height;
     if (s !== space || run !== drawRun) return;        // nowsze wywołanie dokończy
     if (look.height == null) setHeight(height);
+    s.cut(cut?.data.line ?? null);                     // siatka mogła się zmienić, a linia leży na niej
     if (drawn.image !== image) {
       drawn.image = image;
       if (!await s.loadImage((box, w, h) => `/api/areas/${a.id}/image?${image}&BBOX=${box}&WIDTH=${w}&HEIGHT=${h}`)) return;
@@ -949,7 +969,10 @@ async function open3d() {
     if (run !== opening3d) return false;
     $('#space').hidden = false;
     space = new View3D($('#space'), {
-      offset: () => { const [top, right, bottom, left] = padding(); return [(left - right) / 2, (top - bottom) / 2]; },
+      offset: () => {
+        const [top, right, under, left] = padding(), bottom = Math.max(under, cut ? $('#profile').offsetHeight + 30 : 0);
+        return [(left - right) / 2, (top - bottom) / 2];
+      },
       onTurn: deg => { $('#compass svg').style.transform = `rotate(${-deg}deg)`; },
     });
   } catch {
@@ -958,8 +981,9 @@ async function open3d() {
     throw new Error('Ta przeglądarka nie może pokazać widoku 3D. Sprawdź, czy ma włączoną akcelerację sprzętową.');
   }
   drawn = {};
-  for (const id of ['#map', '#layers', '#tools', '#readout']) $(id).hidden = true;
+  for (const id of ['#map', '#layers', '#readout']) $(id).hidden = true;
   $('#compass').hidden = false;
+  $('#profile-3d').textContent = 'Pokaż na mapie';
   await refreshNow();
   return true;
 }

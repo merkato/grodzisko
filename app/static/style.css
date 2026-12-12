@@ -44,7 +44,7 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 .ol-scale-bar .ol-scale-step-text {  bottom: 4px; font-size: 12px; text-shadow: none; color: var(--ink); }
 
 /* pomiary i działki */
-#tools { position: absolute; top: 68px; right: 16px; display: flex; flex-direction: column; padding: 4px; gap: 2px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); z-index: 2; }
+#tools { position: absolute; top: 68px; right: 16px; display: flex; flex-direction: column; padding: 4px; gap: 2px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); z-index: 3; }
 #tools > button { display: flex; align-items: center; gap: 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; font-size: 14px; padding: 7px 10px; cursor: pointer; }
 #tools > button:hover { background: var(--wash); }
 #tools > button[aria-pressed=true] { background: var(--accent-wash); color: var(--accent); font-weight: 600; }
@@ -77,13 +77,14 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 
 /* przekrój */
 #profile { position: absolute; left: 372px; right: 16px; bottom: 16px; padding: 12px 16px 8px; background: var(--paper); border-radius: var(--radius); box-shadow: var(--shadow); z-index: 2; }
-#space:not([hidden]) ~ #profile { display: none; }          /* w 3D przekrój czeka na powrót do mapy */
+#space:not([hidden]) ~ #tools :is([data-tool], #card) { display: none; }     /* w 3D zostaje samo zgłoszenie */
 #profile .row { align-items: flex-start; }
 #profile .row:last-child { flex-wrap: wrap; row-gap: 0; }
 #profile .link { white-space: nowrap; }
 #profile p { margin-top: 2px; font-variant-numeric: tabular-nums; }
 #profile-read { font-size: 14px; min-height: 1.45em; }
 #profile span .link { margin-right: 14px; }
+#profile-tell { padding: 6px 12px; margin: 4px 0; }
 #chart { display: block; width: 100%; height: 176px; margin-top: 4px; cursor: crosshair; touch-action: pan-y; }
 #chart:focus-visible { outline: 2px solid var(--accent); }
 /* wszystko z dołu mapy przesuwa się nad wykres */
@@ -107,6 +108,7 @@ body { margin: 0; height: 100dvh; overflow: hidden; }
 #report textarea:focus-visible { outline: 2px solid var(--accent); }
 #report .option { font-size: 15px; }
 #report fieldset .btn { margin-top: 10px; }
+.chooser { display: flex; flex-wrap: wrap; gap: 0 8px; }
 #report .list li { justify-content: space-between; gap: 10px; padding: 8px 0; }
 #report .list small { display: block; }
 #report a { color: var(--accent); }
@@ -191,6 +193,7 @@ select, input.text { width: 100%; font: inherit; color: inherit; background: var
   #tools { top: 110px; right: 8px; }
   #profile { left: 0; right: 0; bottom: 0; border-radius: 14px 14px 0 0; max-height: 60dvh; overflow: auto; }
   .profiled .ol-scale-bar { bottom: auto; }
+  body:has(#card:not([hidden])):has(#space[hidden]) #profile { display: none; }      /* karta działki na wierzchu */
   #tools > button { padding: 12px; }
   #tools > button span { display: none; }
   #card { position: fixed; top: auto; right: 0; bottom: 0; left: 0; width: auto; padding: 18px; border-radius: 14px 14px 0 0; }
