@@ -105,3 +105,14 @@ FastAPI + numba po stronie serwera, OpenLayers bez kroku budowania po stronie pr
 ```
 
 Nowy widok: wpis w `VIEWS` i gałąź w `compose()` w `app/relief.py`. Interfejs pokaże go sam.
+
+## Poligon zabytku z rejestru NID
+
+[`narzedzia/nid_poligon.py`](narzedzia/nid_poligon.py) to osobny skrypt, działa bez reszty programu i bez dodatkowych
+bibliotek. Na podstawie identyfikatora INSPIRE zapisuje obrys zabytku z rejestru jako GeoJSON:
+
+```
+python nid_poligon.py PL.1.9.ZIPOZ.NID_A_26_AR.21909 -o stradow.geojson
+```
+
+Opis metody i pozostałe opcje są na początku pliku. Dane: Narodowy Instytut Dziedzictwa, CC BY 4.0.
