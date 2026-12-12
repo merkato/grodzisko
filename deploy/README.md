@@ -13,18 +13,15 @@ docker compose up -d --build
 docker compose ps                       # po pół minuty: healthy
 ```
 
-Adres i hasło:
+Adres i hasło (to samo polecenie służy później do zmiany hasła):
 
 ```bash
-cd /opt/sophia
-docker compose exec proxy caddy hash-password        # zapyta o hasło i wypisze skrót
-cp /opt/grodzisko/deploy/karolina.caddy proxy/sites/
-nano proxy/sites/karolina.caddy                      # wpisz nazwę użytkownika i skrót hasła
-docker compose exec proxy caddy validate --config /etc/caddy/Caddyfile \
-  && docker compose exec proxy caddy reload --config /etc/caddy/Caddyfile
+ssh -t sophia /opt/grodzisko/deploy/haslo.sh
 ```
 
-`validate` jest ważne: błąd w tym pliku zatrzymałby przy restarcie także Sophię.
+Skrypt pyta o nazwę użytkownika i hasło, zapisuje `proxy/sites/karolina.caddy` w katalogu Sophii i przeładowuje
+Caddy. Najpierw sprawdza konfigurację, bo błąd zatrzymałby przy restarcie także Sophię. Do czasu ustawienia hasła
+strona nie jest dostępna z internetu.
 
 ## Aktualizacja
 

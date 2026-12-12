@@ -1,4 +1,4 @@
-# Skopiuj do /opt/sophia/proxy/sites/karolina.caddy i wstaw nazwę użytkownika i skrót hasła.
+# Wzór dla haslo.sh, które wstawia nazwę użytkownika i skrót hasła.
 karolina.giswgorach.pl {
 	encode zstd gzip
 	# program nie ma kont: bez hasła każdy mógłby kasować obszary i zlecać pobieranie gigabajtów
