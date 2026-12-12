@@ -255,3 +255,53 @@ def test_clouds_stay_within_limit(tmp_path, monkeypatch):
     with pytest.raises(store.StoreError), store.room_for([Sheet(x) for x in "xyz"], tmp_path, lambda: False):
         pass
     assert not +store._users
+
+
+def test_public_looks_guest_adds_admin_rules(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import accounts, main
+    monkeypatch.setattr(areas, "AREAS", tmp_path / "areas")
+    monkeypatch.setattr(accounts, "FILE", tmp_path / "accounts.json")
+    monkeypatch.setattr(accounts, "REQUIRED", True)
+    monkeypatch.setattr(geoportal, "datasets", lambda *a: [])
+    accounts._failed.clear()
+    for area_id, owner, status in (("a" * 12, "admin", "ready"), ("b" * 12, "guest", "ready"), ("c" * 12, "guest", "error")):
+        areas.save({"id": area_id, "name": "x", "owner": owner, "status": status, "created": "", "ring": square(0, 9)})
+    new = {"ring": square(0, 100), "dataset": "d"}
+
+    def client():
+        return TestClient(main.app)
+    anyone = client()
+    assert len(anyone.get("/api/areas").json()) == 2 and anyone.get("/api/areas/" + "c" * 12).status_code == 404
+    assert anyone.get("/").status_code == 200 and anyone.get("/api/config").json()["role"] is None
+    # każdy zapis wymaga logowania, także pod adresami dodanymi w przyszłości
+    for route in main.app.routes:
+        for method in (getattr(route, "methods", None) or set()) - {"GET", "HEAD", "OPTIONS"}:
+            if route.path != "/api/login":
+                assert anyone.request(method, route.path.replace("{area_id}", "a" * 12), json=new).status_code == 401, route.path
+    assert anyone.post("/api/login", json={"name": "gosc", "password": ""}).status_code == 403   # konto nie istnieje
+
+    accounts.set_password("karol", "admin", "dlugie-haslo")
+    admin, guest = client(), client()
+    assert admin.post("/api/login", json={"name": "karol", "password": "dlugie-haslo"}).status_code == 204
+    assert admin.put("/api/guest", json={"password": "abc"}).status_code == 403
+    assert admin.put("/api/guest", json={"password": "lato"}).status_code == 204
+    assert guest.post("/api/login", json={"name": "Gość", "password": "lato"}).status_code == 204
+    assert guest.get("/api/config").json()["role"] == "guest" and len(guest.get("/api/areas").json()) == 3
+    assert guest.post("/api/areas", json=new).status_code == 422                     # wpuszczony, tylko brak nalotu
+    for method, path in (("DELETE", ""), ("PUT", ""), ("PATCH", ""), ("POST", "/cancel")):
+        assert guest.request(method, "/api/areas/" + "a" * 12 + path, json=new | {"name": "y"}).status_code == 403
+    assert guest.put("/api/guest", json={"password": "inne"}).status_code == 403
+    assert guest.delete("/api/areas/" + "b" * 12).status_code == 204
+
+    forged = guest.cookies["grodzisko"].strip('"').replace("gosc", "karol")
+    assert accounts.role(forged) is None and accounts.role("x") is None and accounts.role("karol|²|x") is None
+    assert admin.put("/api/guest", json={"password": "zima"}).status_code == 204
+    assert guest.get("/api/config").json()["role"] is None and admin.get("/api/config").json()["role"] == "admin"
+    assert admin.delete("/api/areas/" + "a" * 12).status_code == 204
+
+    codes = [anyone.post("/api/login", json={"name": "gosc", "password": str(i)}).json()["detail"] for i in range(12)]
+    assert "Zła nazwa" in codes[6] and "kwadrans" in codes[-1]
+    assert anyone.post("/api/login", json={"name": "gosc", "password": "zima"}).status_code == 403
+    assert anyone.post("/api/login", json={"name": "gosc", "password": "zima"}, headers={"X-Forwarded-For": "1.1.1.1, 9.9.9.9"}).status_code == 204
+    assert "lato" not in (tmp_path / "accounts.json").read_text()

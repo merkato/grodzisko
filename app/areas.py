@@ -88,7 +88,7 @@ def load(area_id: str) -> dict:
     meta = json.loads(path.read_text("utf8"))
     job = jobs.get(area_id)
     if job:
-        meta["job"] = {k: v for k, v in job.items() if k not in ("cancel", "future")}
+        meta["job"] = {k: v for k, v in job.items() if k not in ("cancel", "future", "owner")}
     elif meta["status"] == "processing" and meta.get("previous"):
         meta = meta["previous"] | {"notice": "Zmianę zasięgu przerwało zamknięcie programu. Widzisz poprzedni zasięg."}
     elif meta["status"] == "processing":
@@ -137,7 +137,7 @@ def check_size(ring, res):
         raise AreaError("Obszar jest za duży dla tej dokładności. Zmniejsz go albo wybierz większe oczko.")
 
 
-def create(ring, dataset_id, res, ground, name, replace: str | None = None) -> dict:
+def create(ring, dataset_id, res, ground, name, replace: str | None = None, owner: str = "admin") -> dict:
     """Nowy obszar albo (`replace`) nowy zasięg istniejącego. Poprzedni wynik zostaje do czasu policzenia nowego."""
     previous = None
     if replace:
@@ -156,12 +156,12 @@ def create(ring, dataset_id, res, ground, name, replace: str | None = None) -> d
         "id": replace or uuid.uuid4().hex[:12], "name": name.strip()[:80] or "Bez nazwy", "ring": ring,
         "res": res, "ground": ground, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "status": "processing", "dataset": {k: v for k, v in found.items() if k != "tiles"},
-        "sheets": [t.sheet for t in found["tiles"]],
+        "sheets": [t.sheet for t in found["tiles"]], "owner": owner,
     }
     if previous:
         meta.update(created=previous["created"], previous=previous)
     save(meta)
-    jobs[meta["id"]] = {"step": "queued", "fraction": 0.0, "done": 0, "total": found["bytes"],
+    jobs[meta["id"]] = {"step": "queued", "fraction": 0.0, "done": 0, "total": found["bytes"], "owner": owner,
                         "cancel": threading.Event()}
     job = jobs[meta["id"]]
     job["future"] = runner.submit(_run, meta, job, found["tiles"])

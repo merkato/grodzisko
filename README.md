@@ -62,6 +62,7 @@ a przy zmianie zasięgu brakujące arkusze pobiorą się ponownie.
 |---|---|---|
 | `GRODZISKO_DATA` | `data` | miejsce na dane |
 | `GRODZISKO_LAZ_GB` | 30 | łączny limit na pobrane chmury |
+| `GRODZISKO_LOGIN` | wyłączone | 1: oglądać może każdy, zmieniać tylko zalogowani |
 | `GRODZISKO_CACHE_GB` | 1,5 | pamięć na obrazy |
 | `GRODZISKO_MAX_MPX` | 40 | największy obszar w milionach oczek |
 | `GRODZISKO_MAX_MPTS` | 150 | największa liczba punktów obszaru w milionach |

@@ -16,6 +16,7 @@ async function api(path, { body, ...options } = {}) {
   }
   if (r.status === 204) return null;
   const data = await r.json().catch(() => null);
+  if (r.status === 401 && state.config) state.config.role = null;      // ktoś zmienił hasło albo minął termin
   if (!r.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : 'Coś poszło nie tak. Spróbuj ponownie.');
   return data;
 }
@@ -31,6 +32,7 @@ function toast(text) {
 
 // ---------- stan ----------
 const state = { config: null, area: null, step: 0 };
+const mayEdit = a => state.config.role === 'admin' || (!!state.config.role && a.owner === state.config.role);
 const look = { view: 'lokalny', scale: 30, smooth: 2, contrast: 1, azimuth: 315, altitude: 35, goal: 'waly', opacity: 1, blend: false, gaps: false };
 let drawing = null, cancelDrawing = null;   // czynna interakcja na mapie i to, co robi Escape
 // każdy ekran panelu to osobny krok; zwrócona funkcja mówi, czy nadal jest aktualny
@@ -166,18 +168,34 @@ function leaveArea() {
 async function showHome() {
   const current = enter();
   leaveArea();
+  const { role, login } = state.config;
   panel.innerHTML = `<h1>Zobacz ukształtowanie terenu</h1>
-    <p class="muted">Przybliż mapę do interesującego miejsca i zaznacz obszar. Program pobierze pomiary laserowe z Geoportalu i pokaże formy ukryte w terenie.</p>
-    <button class="btn primary" id="start">Zaznacz obszar</button><div id="mine"></div>`;
-  $('#start').addEventListener('click', () => showDraw());
+    ${role ? `<p class="muted">Przybliż mapę do interesującego miejsca i zaznacz obszar. Program pobierze pomiary laserowe z Geoportalu i pokaże formy ukryte w terenie.</p>
+    <button class="btn primary" id="start">Zaznacz obszar</button>`
+    : '<p class="muted">Grody, wały i kurhany widoczne w pomiarach laserowych Geoportalu. Wybierz obszar, aby go obejrzeć na mapie albo w 3D.</p>'}
+    <div id="mine"></div>
+    ${!login ? '' : `<div class="row account">${role ? `<span class="muted">${role === 'admin' ? 'Administrator' : 'Gość'}</span>
+      <span>${role === 'admin' ? '<button class="link" id="guest">Hasło gościa</button> ' : ''}<button class="link" id="logout">Wyloguj</button></span>`
+    : '<button class="link" id="login">Zaloguj się, aby dodawać obszary</button>'}</div>`}`;
+  $('#start')?.addEventListener('click', () => showDraw());
+  $('#login')?.addEventListener('click', showLogin);
+  $('#guest')?.addEventListener('click', showGuest);
+  $('#logout')?.addEventListener('click', async () => {
+    try { await api('logout', { method: 'POST' }); state.config = await api('config'); } catch (e) { toast(e.message); }
+    showHome();
+  });
   try {
     const items = await api('areas');
-    if (!current() || !items.length) return;
+    if (!current()) return;
+    if (!items.length) {
+      if (!role) $('#mine').innerHTML = '<p class="muted">Nie ma jeszcze żadnych obszarów.</p>';
+      return;
+    }
     const describe = a => a.status === 'ready' ? `${area(polygonArea(a.ring))}, nalot ${a.dataset.years.join(' i ')}`
       : a.status === 'error' ? 'Nie udało się przeliczyć' : 'W trakcie obliczeń';
-    $('#mine').innerHTML = `<h3>Moje obszary</h3><ul class="list">${items.map((a, i) => `<li>
+    $('#mine').innerHTML = `<h3>${login ? 'Obszary' : 'Moje obszary'}</h3><ul class="list">${items.map((a, i) => `<li>
       <button data-i="${i}"><strong>${esc(a.name)}</strong><small>${describe(a)}</small></button>
-      <button class="link" data-del="${i}" aria-label="Usuń ${esc(a.name)}">Usuń</button></li>`).join('')}</ul>`;
+      ${mayEdit(a) ? `<button class="link" data-del="${i}" aria-label="Usuń ${esc(a.name)}">Usuń</button>` : ''}</li>`).join('')}</ul>`;
     $$('[data-i]', panel).forEach(b => b.addEventListener('click', () => openArea(items[b.dataset.i])));
     $$('[data-del]', panel).forEach(b => b.addEventListener('click', async () => {
       const a = items[b.dataset.del];
@@ -187,6 +205,49 @@ async function showHome() {
     }));
   } catch (e) { if (current()) toast(e.message); }
 }
+
+// ---------- konta ----------
+function form(html, submit) {
+  const current = enter();
+  leaveArea();
+  panel.innerHTML = `<form>${html}<button class="link" type="button" id="back">Anuluj</button></form>`;
+  $('#back').addEventListener('click', showHome);
+  $('input', panel).focus();
+  $('form', panel).addEventListener('submit', async e => {
+    e.preventDefault();
+    const button = $('.btn', panel), error = $('#error');
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      const text = await submit(Object.fromEntries(new FormData(e.target)));
+      state.config = await api('config');
+      if (current()) showHome();
+      if (text) toast(text);
+    } catch (err) {
+      if (!current()) return;
+      button.disabled = false;
+      error.textContent = err.message;
+      error.hidden = false;
+    }
+  });
+}
+const showLogin = () => form(`<h2>Zaloguj się</h2>
+  <h3><label for="user">Nazwa użytkownika</label></h3><input class="text" id="user" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <h3><label for="pass">Hasło</label></h3><input class="text" id="pass" name="password" type="password" autocomplete="current-password" required>
+  <div class="note" id="error" role="alert" hidden></div><button class="btn primary">Zaloguj</button>`,
+async body => { await api('login', { body }); });
+
+const showGuest = () => form(`<h2>Hasło gościa</h2>
+  <p class="muted">${state.config.guest ? 'Konto gościa działa. Nowe hasło zastąpi obecne i wyloguje wszystkich gości.' : 'Konto gościa jest wyłączone. Włączysz je, ustawiając hasło.'}
+    Gość loguje się nazwą <strong>gosc</strong>, dodaje obszary, a usuwa i zmienia tylko te dodane przez gości.</p>
+  <h3><label for="pass">Nowe hasło (co najmniej 4 znaki)</label></h3><input class="text" id="pass" name="password" autocomplete="off" autocapitalize="none" spellcheck="false" minlength="4" ${state.config.guest ? '' : 'required'}>
+  ${state.config.guest ? '<p class="muted">Puste pole wyłącza konto gościa.</p>' : ''}
+  <div class="note" id="error" role="alert" hidden></div><button class="btn primary">Zapisz</button>`,
+async body => {
+  if (!body.password.trim() && !confirm('Wyłączyć konto gościa?')) throw new Error('Nic nie zmieniono.');
+  await api('guest', { method: 'PUT', body });
+  return body.password.trim() ? 'Hasło gościa zmienione.' : 'Konto gościa wyłączone.';
+});
 
 // ---------- 2. zaznaczanie ----------
 function stopDrawing() {
@@ -383,9 +444,9 @@ function openArea(a) {
 function showError(a) {
   enter();
   panel.innerHTML = `<h2>${esc(a.name)}</h2><div class="note">${esc(a.error)}</div>
-    <button class="btn primary" id="retry">Spróbuj ponownie</button><button class="link" id="back">Wszystkie obszary</button>`;
+    ${mayEdit(a) ? '<button class="btn primary" id="retry">Spróbuj ponownie</button>' : ''}<button class="link" id="back">Wszystkie obszary</button>`;
   $('#back').addEventListener('click', showHome);
-  $('#retry').addEventListener('click', async () => {
+  $('#retry')?.addEventListener('click', async () => {
     try {
       const b = await api('areas', { body: { ring: a.ring, dataset: a.dataset.id, res: a.res, ground: a.ground, name: a.name } });
       await api('areas/' + a.id, { method: 'DELETE' });
@@ -397,9 +458,9 @@ function showError(a) {
 async function showProgress(a) {
   const current = enter();
   panel.innerHTML = `<h2>${esc(a.name)}</h2><p id="what" role="status">Przygotowuję…</p><progress id="bar" max="1"></progress><p class="muted" id="detail">&nbsp;</p>
-    <div class="row"><button class="link" id="back">Wszystkie obszary</button><button class="link" id="cancel">${a.previous ? 'Przerwij, zostaw poprzedni zasięg' : 'Przerwij i usuń'}</button></div>`;
+    <div class="row"><button class="link" id="back">Wszystkie obszary</button>${mayEdit(a) ? `<button class="link" id="cancel">${a.previous ? 'Przerwij, zostaw poprzedni zasięg' : 'Przerwij i usuń'}</button>` : ''}</div>`;
   $('#back').addEventListener('click', showHome);
-  $('#cancel').addEventListener('click', async () => {
+  $('#cancel')?.addEventListener('click', async () => {
     try { await api(`areas/${a.id}${a.previous ? '/cancel' : ''}`, { method: a.previous ? 'POST' : 'DELETE' }); } catch { /* już usunięty */ }
     if (!a.previous) showHome();       // w przeciwnym razie pętla niżej sama otworzy poprzedni zasięg
   });
@@ -542,7 +603,7 @@ function showRelief(a) {
   reliefLayer.setSource(source);
   reliefLayer.setVisible(true);
   panel.innerHTML = `<button class="link" id="back">Wszystkie obszary</button><h2>${esc(a.name)}</h2>
-    <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span><button class="link" id="resize">Zmień zasięg</button></div>
+    <div class="row"><span class="muted">${area(polygonArea(a.ring))}</span>${mayEdit(a) ? '<button class="link" id="resize">Zmień zasięg</button>' : ''}</div>
     ${a.notice ? `<div class="note">${esc(a.notice)}</div>` : ''}
     <div class="seg" role="radiogroup" aria-label="Rodzaj widoku"><label><input type="radio" name="dim" value="2" checked><span>Mapa</span></label><label><input type="radio" name="dim" value="3"><span>Widok 3D</span></label></div>
     <div data-only="3"><div class="slider"><div class="row"><label for="height">Wysokość terenu</label><output id="height-out"></output></div><input id="height" type="range" min="1" max="8" step="0.5"></div>
@@ -571,7 +632,7 @@ function showRelief(a) {
     <details><summary>Informacje o danych</summary><p class="muted">Nalot: ${flown(a.dataset)}, wysokości PL-${a.dataset.system}-NH.<br>
       Punkty gruntu: ${num(a.stats.ground_points)} (${num(a.stats.ground_density, 1)} na m²), ${a.stats.ground_method === 'own' ? 'własny filtr' : 'klasyfikacja GUGiK'}.<br>Arkusze: ${a.sheets.map(esc).join(', ')}.</p></details>`;
   $('#back').addEventListener('click', showHome);
-  $('#resize').addEventListener('click', () => showResize(a));
+  $('#resize')?.addEventListener('click', () => showResize(a));
 
   const sync = () => {
     const v = views.find(x => x.id === look.view);

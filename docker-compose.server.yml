@@ -7,6 +7,7 @@ services:
     mem_limit: 5g          # serwer ma 12 GB i dzieli je z Sophią
     cpus: 4
     environment:
+      GRODZISKO_LOGIN: 1         # oglądać może każdy, zmieniać tylko zalogowani
       GRODZISKO_CACHE_GB: 1
       GRODZISKO_MAX_MPX: 12      # 3 km² przy oczku 0,5 m, 12 km² przy 1 m
       GRODZISKO_MAX_MPTS: 45     # punkty gruntu w jednym obszarze

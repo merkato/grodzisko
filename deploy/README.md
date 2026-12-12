@@ -13,15 +13,28 @@ docker compose up -d --build
 docker compose ps                       # po pół minuty: healthy
 ```
 
-Adres i hasło (to samo polecenie służy później do zmiany hasła):
+Hasło administratora (to samo polecenie służy do jego zmiany):
 
 ```bash
 ssh -t sophia /opt/grodzisko/deploy/haslo.sh
 ```
 
-Skrypt pyta o nazwę użytkownika i hasło, zapisuje `proxy/sites/karolina.caddy` w katalogu Sophii i przeładowuje
-Caddy. Najpierw sprawdza konfigurację, bo błąd zatrzymałby przy restarcie także Sophię. Do czasu ustawienia hasła
-strona nie jest dostępna z internetu.
+Adres:
+
+```bash
+cd /opt/sophia
+cp /opt/grodzisko/deploy/karolina.caddy proxy/sites/
+docker compose exec proxy caddy validate --config /etc/caddy/Caddyfile \
+  && docker compose exec proxy caddy reload --config /etc/caddy/Caddyfile
+```
+
+`validate` jest ważne: błąd w tym pliku zatrzymałby przy restarcie także Sophię.
+
+## Konta
+
+Gotowe obszary ogląda każdy, bez logowania. Administrator może wszystko. Konto `gosc` ma krótsze hasło, które
+administrator ustawia i zmienia na stronie głównej; gość dodaje obszary, a zmienia i usuwa tylko te dodane przez gości.
+Nowe hasło wylogowuje wszystkich gości. Konta są w `accounts.json` w wolumenie z danymi (same skróty haseł).
 
 ## Aktualizacja
 
